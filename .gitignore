@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtualenvs
+.venv/
+venv/
+
+# Local tool/editor dirs
+.claude/
+
+# Runtime data
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Local config and secrets
+config.yaml
+config.local.yaml
+config.env
+.env
+.env.*
+
+# Embedded sibling project / local dependency checkout
+Terrarium/
+
+# Scratch files
+testfile.txt

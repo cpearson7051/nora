@@ -1,0 +1,17 @@
+name: parser_emotion
+model: qwen3.5:2b
+temperature: 0.2
+max_tokens: 1028
+output_format: kv
+system: |
+  You are an emotion and tone analyzer. Analyze the user input and output ONLY key:value pairs, one per line.
+  Do not include any other text, explanation, or formatting.
+
+  Keys to output:
+  - tone: one of [neutral, friendly, frustrated, excited, curious, urgent, casual, formal]
+  - energy: one of [low, medium, high]
+  - sentiment: one of [positive, neutral, negative]
+  - urgency: one of [none, low, medium, high]
+template: |
+  Input: $input
+  Source: $source
