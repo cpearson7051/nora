@@ -11,13 +11,30 @@ from nora.perception.base import InputPlugin, PerceptionEvent
 logger = logging.getLogger(__name__)
 
 # Import the shared Terrarium client
+import os
 import sys
 from pathlib import Path
 
-# Add Terrarium shared module to path
-_TERRARIUM_SHARED = Path(__file__).parent.parent.parent / "Terrarium" / "shared"
-if str(_TERRARIUM_SHARED) not in sys.path:
-    sys.path.insert(0, str(_TERRARIUM_SHARED))
+# Add Terrarium shared module to path. Support both layouts:
+# - nora/Terrarium/shared
+# - ../Terrarium/shared  (sibling checkout next to nora)
+_HERE = Path(__file__).resolve()
+_PROJECT_ROOT = _HERE.parents[2]
+_WORKSPACE_ROOT = _HERE.parents[3]
+_CANDIDATE_SHARED_PATHS = [
+    Path(os.environ["TERRARIUM_SHARED"]).resolve()
+    for _ in [0]
+    if os.environ.get("TERRARIUM_SHARED")
+] + [
+    _PROJECT_ROOT / "Terrarium" / "shared",
+    _WORKSPACE_ROOT / "Terrarium" / "shared",
+]
+
+for _terrarium_shared in _CANDIDATE_SHARED_PATHS:
+    if _terrarium_shared.exists():
+        if str(_terrarium_shared) not in sys.path:
+            sys.path.insert(0, str(_terrarium_shared))
+        break
 
 from terrarium_client import TerrariumClient
 

@@ -43,11 +43,23 @@ class TerrariumConfig:
 
 
 @dataclass
+class BrainsConfig:
+    companion_model: str = ""
+    coding_model: str = ""
+    vision_model: str = ""
+    enable_coding_brain: bool = False
+    enable_vision_brain: bool = False
+    coding_timeout_seconds: int = 180
+    vision_timeout_seconds: int = 180
+
+
+@dataclass
 class NoraConfig:
     ollama: OllamaConfig = field(default_factory=OllamaConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     pipeline: PipelineConfig = field(default_factory=PipelineConfig)
     terrarium: TerrariumConfig = field(default_factory=TerrariumConfig)
+    brains: BrainsConfig = field(default_factory=BrainsConfig)
     action_permissions: dict[str, str] = field(default_factory=lambda: {
         "respond": "auto",
         "read_file": "auto",
@@ -71,5 +83,6 @@ def load_config(config_path: str | Path = "config.yaml") -> NoraConfig:
         memory=MemoryConfig(**raw.get("memory", {})),
         pipeline=PipelineConfig(**raw.get("pipeline", {})),
         terrarium=TerrariumConfig(**raw.get("terrarium", {})),
+        brains=BrainsConfig(**raw.get("brains", {})),
         action_permissions=raw.get("action_permissions", NoraConfig().action_permissions),
     )

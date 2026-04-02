@@ -282,6 +282,7 @@ class Brain:
         memory_context: str = "",
         relationship_context: str = "",
         working_context: str = "",
+        specialist_context: str = "",
         personality_context: str = "",
         goal_context: str = "",
     ) -> list[dict]:
@@ -293,6 +294,7 @@ class Brain:
             memory_context=memory_context or "No long-term memories yet.",
             relationship_context=relationship_context or "New user, no relationship data yet.",
             working_context=working_context or "No active task context.",
+            specialist_context=specialist_context or "No specialist analysis yet.",
             personality_context=personality_context or "No personality developed yet — be yourself.",
             goal_context=goal_context or "",
         )

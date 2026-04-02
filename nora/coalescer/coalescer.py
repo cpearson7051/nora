@@ -68,6 +68,7 @@ class Coalescer:
 
         relationship_context = await self.relationships.to_context_string(entity)
         working_context = working.to_context_string()
+        specialist_context = working.specialist_context_string()
 
         # Personality brief — synthesized from accumulated style/preference memories
         personality_context = ""
@@ -80,6 +81,7 @@ class Coalescer:
             "memory_context": memory_context,
             "relationship_context": relationship_context,
             "working_context": working_context,
+            "specialist_context": specialist_context,
             "personality_context": personality_context,
         }
 

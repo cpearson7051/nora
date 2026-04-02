@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import logging
 import sys
 from pathlib import Path
@@ -23,6 +24,8 @@ from nora.parsers.entity import EntityParser
 from nora.parsers.emotion import EmotionParser
 from nora.coalescer.coalescer import Coalescer
 from nora.brain.brain import Brain
+from nora.brain.router import TaskRouter
+from nora.brain.workers import CodingWorker
 from nora.action.respond import RespondAction
 from nora.action.shell import ShellAction
 from nora.action.file_ops import WriteFileAction, ReadFileAction, ListDirectoryAction
@@ -61,8 +64,11 @@ def setup_logging(level: str = "INFO"):
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
-def load_prompt(name: str) -> PromptTemplate:
-    return PromptTemplate.from_yaml(PROJECT_ROOT / "prompts" / f"{name}.yaml")
+def load_prompt(name: str, model_override: str = "") -> PromptTemplate:
+    template = PromptTemplate.from_yaml(PROJECT_ROOT / "prompts" / f"{name}.yaml")
+    if model_override:
+        return replace(template, model=model_override)
+    return template
 
 
 async def run():
@@ -112,7 +118,19 @@ async def run():
     )
 
     # --- Brain ---
-    brain = Brain(client, load_prompt("brain"), timeout_seconds=config.pipeline.brain_timeout_seconds)
+    brain = Brain(
+        client,
+        load_prompt("brain", model_override=config.brains.companion_model),
+        timeout_seconds=config.pipeline.brain_timeout_seconds,
+    )
+
+    coding_worker = None
+    if config.brains.enable_coding_brain:
+        coding_worker = CodingWorker(
+            client,
+            load_prompt("coding_brain", model_override=config.brains.coding_model),
+            timeout_seconds=config.brains.coding_timeout_seconds,
+        )
 
     # --- Actions ---
     action_handlers = {
@@ -174,17 +192,23 @@ async def run():
         scheduler=scheduler,
         max_context_tokens=config.memory.max_context_tokens,
         output_router=router,
+        task_router=TaskRouter(),
+        coding_worker=coding_worker,
     )
 
     # --- Task Queue ---
     queue = TaskQueue()
     running = True
+    cli_turn_complete = asyncio.Event()
+    cli_turn_complete.set()
 
     async def cli_producer():
         """Feed CLI input into the task queue."""
         cli = CLIInput()
         async for event in cli.listen():
+            cli_turn_complete.clear()
             await queue.put_user_message(event)
+            await cli_turn_complete.wait()
         nonlocal running
         running = False
 
@@ -223,6 +247,8 @@ async def run():
 
             if task.type == "user_message" and task.event:
                 await orchestrator.process_user(task.event)
+                if task.event.source == "cli":
+                    cli_turn_complete.set()
             elif task.type == "autonomous_step" and task.goal_id:
                 # Skip if a user message arrived while we were waiting
                 if queue.has_user_messages():

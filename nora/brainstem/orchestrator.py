@@ -6,9 +6,11 @@ import re
 
 from nora.perception.base import PerceptionEvent
 from nora.parsers.base import Parser
+from nora.brain.router import TaskRouter
+from nora.brain.workers.coding import CodingWorker
 from nora.coalescer.coalescer import Coalescer
 from nora.brain.brain import Brain, BrainAction
-from nora.action.base import ActionHandler, ActionResult
+from nora.action.base import ActionHandler
 from nora.action.safety import SafetyGate
 from nora.action.output_router import OutputRouter
 from nora.memory.working import WorkingMemory
@@ -59,6 +61,8 @@ class Orchestrator:
         scheduler: BackgroundScheduler,
         max_context_tokens: int = 6000,
         output_router: OutputRouter | None = None,
+        task_router: TaskRouter | None = None,
+        coding_worker: CodingWorker | None = None,
     ):
         self.parsers = parsers
         self.coalescer = coalescer
@@ -74,6 +78,8 @@ class Orchestrator:
         self.scheduler = scheduler
         self.goals = GoalTracker()
         self.router = output_router or OutputRouter()
+        self.task_router = task_router or TaskRouter()
+        self.coding_worker = coding_worker
         self._current_event: PerceptionEvent | None = None
 
     async def process_user(self, event: PerceptionEvent):
@@ -92,6 +98,8 @@ class Orchestrator:
             # Step 1: Run parsers in parallel
             parsed_data = await self._run_parsers(event)
             self.working.parsed_data = parsed_data
+            route = self.task_router.route(event, parsed_data)
+            self.working.set_route(route.kind, route.reason)
 
             # Determine entity for relationship tracking
             entity = event.metadata.get("author_name", "user") if event.metadata else "user"
@@ -106,6 +114,52 @@ class Orchestrator:
                 entity=entity,
                 source=event.source,
             )
+
+            if route.use_coding_worker:
+                if self.coding_worker:
+                    coding_analysis = await self.coding_worker.analyze(
+                        user_input=event.content,
+                        parsed_data=context.get("parsed_data", ""),
+                        recent_context=context.get("recent_context", ""),
+                        memory_context=context.get("memory_context", ""),
+                        relationship_context=context.get("relationship_context", ""),
+                        working_context=context.get("working_context", ""),
+                    )
+                    self.working.set_specialist_context("coding", coding_analysis.to_context_string())
+                    self.working.context_notes.append(
+                        f"Coding brain: {coding_analysis.summary or route.reason}"
+                    )
+                    context = await self.coalescer.coalesce(
+                        user_input=event.content,
+                        parsed_data=parsed_data,
+                        working=self.working,
+                        entity=entity,
+                        source=event.source,
+                    )
+                else:
+                    self.working.context_notes.append(
+                        "Coding task detected, but coding brain is disabled."
+                    )
+                    context = await self.coalescer.coalesce(
+                        user_input=event.content,
+                        parsed_data=parsed_data,
+                        working=self.working,
+                        entity=entity,
+                        source=event.source,
+                    )
+
+            if route.use_vision_worker:
+                self.working.context_notes.append(
+                    "Vision task detected, but vision input support is not wired into this runtime yet."
+                )
+                context = await self.coalescer.coalesce(
+                    user_input=event.content,
+                    parsed_data=parsed_data,
+                    working=self.working,
+                    entity=entity,
+                    source=event.source,
+                )
+
             context = self.context_budget.allocate(context)
 
             # Build the initial message list for the brain
@@ -116,6 +170,7 @@ class Orchestrator:
                 memory_context=context.get("memory_context", ""),
                 relationship_context=context.get("relationship_context", ""),
                 working_context=context.get("working_context", ""),
+                specialist_context=context.get("specialist_context", ""),
                 personality_context=context.get("personality_context", ""),
                 goal_context=self.goals.get_active_context(),
             )
@@ -140,6 +195,7 @@ class Orchestrator:
                         memory_context=context.get("memory_context", ""),
                         relationship_context=context.get("relationship_context", ""),
                         working_context=context.get("working_context", ""),
+                        specialist_context=context.get("specialist_context", ""),
                         personality_context=context.get("personality_context", ""),
                         goal_context=self.goals.get_active_context(),
                     )
@@ -245,6 +301,7 @@ class Orchestrator:
             memory_context=context.get("memory_context", ""),
             relationship_context=context.get("relationship_context", ""),
             working_context=context.get("working_context", ""),
+            specialist_context=context.get("specialist_context", ""),
             personality_context=context.get("personality_context", ""),
             goal_context=goal.to_context_string(),
         )

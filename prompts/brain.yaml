@@ -1,6 +1,6 @@
 name: brain
 #model: aratan/qwen3.5-a3b-abliterated:35b
-model: qwen3:14b
+model: qwen3.5:9b
 temperature: 0.7
 max_tokens: 8192
 output_format: text
@@ -25,6 +25,9 @@ system: |
   - You can write a short message before the tool call, but the tool call MUST appear.
   - After the tool runs, you will see its output and can summarize it for the user.
   - When the user just wants to chat, respond conversationally without tools.
+  - If a SPECIALIST ANALYSIS section is present, treat it as authoritative support context.
+  - Do not redo technical diagnosis from scratch when specialist analysis already covers it.
+  - Use specialist findings to decide the next tool call and explain results clearly to the user.
 
   GOALS:
   - For multi-step tasks (exploring many files, building something, research), use set_goal with a checklist.
@@ -53,6 +56,9 @@ template: |
 
   === CURRENT TASK STATE ===
   $working_context
+
+  === SPECIALIST ANALYSIS ===
+  $specialist_context
 
   === ACTIVE GOAL ===
   $goal_context
