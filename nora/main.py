@@ -159,6 +159,63 @@ async def run():
     # --- Output Router ---
     router = OutputRouter()
 
+    # --- StarCommandMMO (optional) ---
+    game_input = None
+    if config.game.enabled:
+        from nora.game.client import StarCommandClient
+        from nora.game.actions import GameContext, create_game_handlers, GAME_TOOLS
+        from nora.perception.browser_game import BrowserGameInput
+
+        game_client = StarCommandClient(
+            config.game.base_url,
+            data_dir=PROJECT_ROOT / "data",
+        )
+        game_ctx = GameContext(game_client)
+
+        # Register game action handlers alongside existing ones
+        game_handlers = create_game_handlers(game_ctx)
+        action_handlers.update(game_handlers)
+
+        # Add game tools to the brain's tool set
+        from nora.brain.brain import BRAIN_TOOLS
+        BRAIN_TOOLS.extend(GAME_TOOLS)
+
+        # Set up game safety permissions (read-only tools auto, mutations confirm)
+        for tool_name in ("game_overview", "planet_detail", "fleet_detail"):
+            config.action_permissions.setdefault(tool_name, "auto")
+        for tool_name in (
+            "build_structure", "start_production", "move_fleet",
+            "supply_fleet", "create_route", "pause_route", "resume_route",
+        ):
+            config.action_permissions.setdefault(tool_name, "auto")
+
+        # Use a small model for empire identity generation (one-time, creative task)
+        identity_model = config.game.model or config.brains.companion_model
+
+        game_input = BrowserGameInput(
+            client=game_client,
+            game_ctx=game_ctx,
+            llm_client=client,
+            llm_model=identity_model,
+            poll_interval=config.game.poll_interval,
+            strategic_review_interval=config.game.strategic_review_interval,
+        )
+        await game_input.start()
+
+        # Print credentials so the user can observe
+        creds = game_client._load_credentials()
+        if creds:
+            console.print(f"[bold green]StarCommandMMO[/bold green] — brain: {config.game.model or 'default'}")
+            console.print(f"  [dim]Login:[/dim]    {creds['email']}")
+            console.print(f"  [dim]Password:[/dim] {creds['password']}")
+            empire = creds.get("empire", {})
+            if empire:
+                console.print(
+                    f"  [dim]Empire:[/dim]   {empire.get('empire_icon', '')} "
+                    f"{empire.get('empire_name', '?')} [{empire.get('empire_tag', '?')}]"
+                )
+            console.print(f"  [dim]Saved to:[/dim] data/game_credentials.json")
+
     # --- Terrarium (optional) ---
     terrarium_input = None
     if config.terrarium.enabled:
@@ -177,6 +234,15 @@ async def run():
         router.register("terrarium", terrarium_responder)
         console.print("[dim]Terrarium connected[/dim]")
 
+    # --- Game Brain (separate model for StarCommandMMO) ---
+    game_brain_instance = None
+    if config.game.enabled and config.game.model:
+        game_brain_instance = Brain(
+            client,
+            load_prompt("game_brain", model_override=config.game.model),
+            timeout_seconds=config.pipeline.brain_timeout_seconds,
+        )
+
     # --- Orchestrator ---
     orchestrator = Orchestrator(
         parsers=parsers,
@@ -194,6 +260,7 @@ async def run():
         output_router=router,
         task_router=TaskRouter(),
         coding_worker=coding_worker,
+        game_brain=game_brain_instance,
     )
 
     # --- Task Queue ---
@@ -217,6 +284,13 @@ async def run():
         if not terrarium_input:
             return
         async for event in terrarium_input.listen():
+            await queue.put_user_message(event)
+
+    async def game_producer():
+        """Feed StarCommandMMO game events into the task queue."""
+        if not game_input:
+            return
+        async for event in game_input.listen():
             await queue.put_user_message(event)
 
     async def autonomous_producer():
@@ -263,6 +337,8 @@ async def run():
     sources = ["CLI"]
     if terrarium_input:
         sources.append("Terrarium")
+    if game_input:
+        sources.append("StarCommandMMO")
     console.print(f"[dim]Sources: {', '.join(sources)} — goals run autonomously between messages[/dim]")
     console.print(f"[dim]Logs: data/nora.log[/dim]")
     console.print()
@@ -271,6 +347,7 @@ async def run():
         await asyncio.gather(
             cli_producer(),
             terrarium_producer(),
+            game_producer(),
             autonomous_producer(),
             idle_producer(),
             consumer(),
@@ -279,6 +356,8 @@ async def run():
         running = False
         if terrarium_input:
             await terrarium_input.stop()
+        if game_input:
+            await game_input.stop()
         await scheduler.stop()
         await store.close()
         await client.close()

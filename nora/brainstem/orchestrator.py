@@ -63,10 +63,12 @@ class Orchestrator:
         output_router: OutputRouter | None = None,
         task_router: TaskRouter | None = None,
         coding_worker: CodingWorker | None = None,
+        game_brain: Brain | None = None,
     ):
         self.parsers = parsers
         self.coalescer = coalescer
         self.brain = brain
+        self.game_brain = game_brain
         self.action_handlers = action_handlers
         self.safety = safety
         self.working = working_memory
@@ -82,10 +84,17 @@ class Orchestrator:
         self.coding_worker = coding_worker
         self._current_event: PerceptionEvent | None = None
 
+    def _brain_for_event(self, event: PerceptionEvent) -> Brain:
+        """Select the appropriate brain based on event source."""
+        if self.game_brain and event.source.startswith("starcommand"):
+            return self.game_brain
+        return self.brain
+
     async def process_user(self, event: PerceptionEvent):
         """Process a user message through the full pipeline."""
         logger.info("Processing event from %s: %s", event.source, event.content[:80])
         self._current_event = event
+        brain = self._brain_for_event(event)
 
         # Save user input to recent memory
         await self.recent.add("user", event.content, event.source)
@@ -163,7 +172,7 @@ class Orchestrator:
             context = self.context_budget.allocate(context)
 
             # Build the initial message list for the brain
-            messages = self.brain.build_messages(
+            messages = brain.build_messages(
                 user_input=event.content,
                 briefing=context.get("parsed_data", ""),
                 recent_context=context.get("recent_context", ""),
@@ -187,7 +196,7 @@ class Orchestrator:
                     ui.write_token(token)
 
                 if first_turn:
-                    actions = await self.brain.think_stream(
+                    actions = await brain.think_stream(
                         on_token=on_token,
                         user_input=event.content,
                         briefing=context.get("parsed_data", ""),
@@ -202,14 +211,14 @@ class Orchestrator:
                     first_turn = False
                 else:
                     # Subsequent turns: use accumulated message history
-                    actions = await self.brain.continue_stream(messages, on_token)
+                    actions = await brain.continue_stream(messages, on_token)
 
                 # Finish the streamed line
                 if streamed_text:
                     ui.newline()
 
                 # Get the raw response for building message history
-                response = self.brain.client.last_stream_result
+                response = brain.client.last_stream_result
 
                 # Debug: log what the brain produced
                 if response:
@@ -439,6 +448,7 @@ class Orchestrator:
                 content=action.content,
                 path=action.path,
                 command=action.command,
+                raw_args=action.raw_args,
             )
 
             # Display tool result directly to user

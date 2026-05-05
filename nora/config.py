@@ -54,12 +54,22 @@ class BrainsConfig:
 
 
 @dataclass
+class GameConfig:
+    enabled: bool = False
+    base_url: str = "http://localhost:5173"
+    poll_interval: float = 60.0
+    strategic_review_interval: float = 300.0
+    model: str = ""  # brain model override for game mode
+
+
+@dataclass
 class NoraConfig:
     ollama: OllamaConfig = field(default_factory=OllamaConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     pipeline: PipelineConfig = field(default_factory=PipelineConfig)
     terrarium: TerrariumConfig = field(default_factory=TerrariumConfig)
     brains: BrainsConfig = field(default_factory=BrainsConfig)
+    game: GameConfig = field(default_factory=GameConfig)
     action_permissions: dict[str, str] = field(default_factory=lambda: {
         "respond": "auto",
         "read_file": "auto",
@@ -84,5 +94,6 @@ def load_config(config_path: str | Path = "config.yaml") -> NoraConfig:
         pipeline=PipelineConfig(**raw.get("pipeline", {})),
         terrarium=TerrariumConfig(**raw.get("terrarium", {})),
         brains=BrainsConfig(**raw.get("brains", {})),
+        game=GameConfig(**raw.get("game", {})),
         action_permissions=raw.get("action_permissions", NoraConfig().action_permissions),
     )
