@@ -752,7 +752,7 @@ Extraction rules:
 - Prefer specific relation types over `related_to`.
 - Reject low-confidence relations below 0.75 or 0.8.
 - Keep style observations as `style` entities.
-- Use `Chris` or the current relationship entity instead of generic `User` when known.
+- Use the canonical user entity (`memory.canonical_user_subject`, default `Chris`) instead of generic `User` when known. Never create a parallel `User` entity alongside the canonical one.
 
 Implementation path:
 
@@ -1084,14 +1084,11 @@ Rules:
 - User-stated facts are higher trust than assistant-generated summaries.
 - Cloud model use for memory extraction should be explicit if Nora is configured for cloud APIs.
 
-Open decision:
+Auto-save policy (resolved in Action Handlers):
 
-- Should Nora auto-save personal details by default, or ask "Should I remember that?"
-
-Possible compromise:
-
-- auto-save low-risk project/preferences/style facts
-- ask before saving sensitive personal facts, secrets, health, finances, credentials, or exact addresses
+- auto-save low-risk project/preference/style facts
+- require confirmation before saving anything in the sensitive categories listed under Action Handlers
+- the `sensitive_memory_requires_confirm` config flag enforces this gate
 
 ## Config Additions
 

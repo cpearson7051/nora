@@ -25,6 +25,22 @@ class MemoryConfig:
     chroma_path: str = "data/chroma"
     max_context_tokens: int = 8192
 
+    # Memory graph (Phase 3+)
+    graph_enabled: bool = True
+    canonical_user_subject: str = "Chris"
+    graph_recall_hops: int = 1
+    graph_recall_top_k: int = 8
+    graph_hop1_per_seed: int = 8
+    graph_hop2_per_node: int = 4
+    graph_relation_line_cap: int = 40
+    graph_collection: str = "memory_entities"
+    graph_high_conf_threshold: float = 0.6
+    auto_save_memories: bool = True
+    sensitive_memory_requires_confirm: bool = True
+    old_longterm_fallback: bool = True
+    old_longterm_fallback_ratio: float = 0.2
+    entity_description_max_chars: int = 2000
+
 
 @dataclass
 class PipelineConfig:

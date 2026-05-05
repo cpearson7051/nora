@@ -484,4 +484,20 @@ class Orchestrator:
             return f"List directory: {action.path or '.'}"
         elif action.action == "respond":
             return f"Respond: {action.content[:80]}..."
+        elif action.action in ("save_memory", "update_memory", "forget_memory", "explore_memory"):
+            args = action.raw_args or {}
+            subject = args.get("subject", "?")
+            etype = args.get("entity_type")
+            verb = action.action.replace("_memory", "").capitalize()
+            label = f"[{etype}] {subject}" if etype else subject
+            return f"{verb} memory: {label}"
+        elif action.action == "link_memory":
+            args = action.raw_args or {}
+            return (
+                f"Link memory: {args.get('source', '?')} "
+                f"--[{args.get('relation_type', '?')}]--> {args.get('target', '?')}"
+            )
+        elif action.action == "search_memory":
+            args = action.raw_args or {}
+            return f"Search memory: {args.get('query', '')[:80]}"
         return f"{action.action}: {action.content[:80]}"

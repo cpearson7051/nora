@@ -18,6 +18,8 @@ from nora.memory.longterm import LongTermMemory
 from nora.memory.relationship import RelationshipMemory
 from nora.memory.consolidation import MemoryConsolidator
 from nora.memory.personality import PersonalitySynthesizer
+from nora.memory.graph import GraphMemory
+from nora.memory.graph_longterm import GraphLongTermMemory
 from nora.parsers.base import PromptTemplate
 from nora.parsers.intent import IntentParser
 from nora.parsers.entity import EntityParser
@@ -29,6 +31,7 @@ from nora.brain.workers import CodingWorker
 from nora.action.respond import RespondAction
 from nora.action.shell import ShellAction
 from nora.action.file_ops import WriteFileAction, ReadFileAction, ListDirectoryAction
+from nora.action.memory_graph import create_memory_handlers, MEMORY_GRAPH_TOOLS
 from nora.action.safety import SafetyGate
 from nora.brainstem.orchestrator import Orchestrator
 from nora.brainstem.budget import BudgetManager
@@ -93,6 +96,21 @@ async def run():
     longterm = LongTermMemory(store, embeddings, chroma_path, config.memory.longterm_top_k)
     relationships = RelationshipMemory(store)
 
+    # Memory graph (Phase 3+) — graph-backed recall is primary; legacy longterm
+    # remains as a bounded fallback during migration.
+    graph_memory: GraphMemory | None = None
+    graph_longterm: GraphLongTermMemory | None = None
+    if config.memory.graph_enabled:
+        graph_memory = GraphMemory(store)
+        await graph_memory.initialize()
+        graph_longterm = GraphLongTermMemory(
+            graph=graph_memory,
+            embeddings=embeddings,
+            chroma_path=chroma_path,
+            collection_name=config.memory.graph_collection,
+            top_k=config.memory.graph_recall_top_k,
+        )
+
     # --- Parsers ---
     parser_timeout = config.pipeline.parser_timeout_seconds
     parsers = [
@@ -113,8 +131,14 @@ async def run():
     coalescer = Coalescer(
         recent=recent,
         longterm=longterm,
+        graph_longterm=graph_longterm,
+        graph=graph_memory,
         relationships=relationships,
         personality=personality,
+        graph_recall_hops=config.memory.graph_recall_hops,
+        old_longterm_fallback=config.memory.old_longterm_fallback,
+        old_longterm_fallback_ratio=config.memory.old_longterm_fallback_ratio,
+        graph_high_conf_threshold=config.memory.graph_high_conf_threshold,
     )
 
     # --- Brain ---
@@ -141,7 +165,30 @@ async def run():
         "list_directory": ListDirectoryAction(),
     }
 
+    # Memory graph permissions: low-risk save/search/link/explore default to
+    # auto; destructive update/forget always confirm.
+    if config.memory.graph_enabled:
+        for name in ("save_memory", "search_memory", "link_memory", "explore_memory"):
+            config.action_permissions.setdefault(name, "auto")
+        for name in ("update_memory", "forget_memory"):
+            config.action_permissions.setdefault(name, "confirm")
+        # Synthetic gates for content-based sensitivity escalation.
+        for name in ("save_memory_sensitive", "link_memory_sensitive"):
+            config.action_permissions.setdefault(name, "confirm")
+
     safety = SafetyGate(config.action_permissions)
+
+    # Memory graph tools — wire handlers and extend the brain tool list.
+    if config.memory.graph_enabled and graph_memory is not None:
+        memory_handlers = create_memory_handlers(
+            graph=graph_memory,
+            graph_longterm=graph_longterm,
+            safety=safety,
+            config=config.memory,
+        )
+        action_handlers.update(memory_handlers)
+        from nora.brain.brain import BRAIN_TOOLS
+        BRAIN_TOOLS.extend(MEMORY_GRAPH_TOOLS)
 
     # --- Budget & Scheduler ---
     budget = BudgetManager(

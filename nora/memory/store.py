@@ -42,6 +42,89 @@ CREATE INDEX IF NOT EXISTS idx_conv_timestamp ON conversations(timestamp);
 CREATE INDEX IF NOT EXISTS idx_longterm_type ON longterm_memories(memory_type);
 CREATE INDEX IF NOT EXISTS idx_longterm_importance ON longterm_memories(importance DESC);
 CREATE INDEX IF NOT EXISTS idx_relationships_entity ON relationships(entity);
+
+-- Memory graph (Phase 1) ----------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS entities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    subject_norm TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    properties TEXT NOT NULL DEFAULT '{}',
+    source TEXT NOT NULL DEFAULT 'live',
+    confidence REAL NOT NULL DEFAULT 1.0,
+    importance REAL NOT NULL DEFAULT 0.5,
+    access_count INTEGER NOT NULL DEFAULT 0,
+    decay_score REAL NOT NULL DEFAULT 1.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_accessed TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(entity_type);
+CREATE INDEX IF NOT EXISTS idx_entities_subject ON entities(subject);
+CREATE INDEX IF NOT EXISTS idx_entities_subject_norm ON entities(subject_norm);
+CREATE INDEX IF NOT EXISTS idx_entities_importance ON entities(importance DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_type_subject_norm
+    ON entities(entity_type, subject_norm);
+
+CREATE TABLE IF NOT EXISTS entity_aliases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_id INTEGER NOT NULL,
+    alias TEXT NOT NULL,
+    alias_norm TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_entity_aliases_entity ON entity_aliases(entity_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_entity_aliases_alias_norm
+    ON entity_aliases(alias_norm);
+
+CREATE TABLE IF NOT EXISTS relations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id INTEGER NOT NULL,
+    target_id INTEGER NOT NULL,
+    relation_label TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 0.8,
+    valid_from TEXT DEFAULT NULL,
+    valid_to TEXT DEFAULT NULL,
+    is_current INTEGER NOT NULL DEFAULT 1,
+    properties TEXT NOT NULL DEFAULT '{}',
+    source TEXT NOT NULL DEFAULT 'live',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (source_id) REFERENCES entities(id) ON DELETE CASCADE,
+    FOREIGN KEY (target_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_relations_source ON relations(source_id);
+CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target_id);
+CREATE INDEX IF NOT EXISTS idx_relations_label ON relations(relation_label);
+CREATE INDEX IF NOT EXISTS idx_relations_current ON relations(is_current);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_relations_unique
+    ON relations(source_id, target_id, relation_label);
+
+CREATE TABLE IF NOT EXISTS memory_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    entity_id INTEGER DEFAULT NULL,
+    relation_id INTEGER DEFAULT NULL,
+    subject TEXT DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_created ON memory_audit_log(created_at);
+
+CREATE TABLE IF NOT EXISTS memory_migrations (
+    name TEXT PRIMARY KEY,
+    applied_at TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '{}'
+);
 """
 
 
@@ -56,6 +139,7 @@ class MemoryStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db = await aiosqlite.connect(str(self.db_path))
         self._db.row_factory = aiosqlite.Row
+        await self._db.execute("PRAGMA foreign_keys = ON")
         await self._db.executescript(SCHEMA)
         await self._db.commit()
         logger.info("Memory store initialized at %s", self.db_path)
