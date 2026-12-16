@@ -55,7 +55,8 @@
       const state = conversation[step++];
       show(state);
       if (step === conversation.length) step = 0;
-      timer = setTimeout(advance, state === "talking" ? 4200 : state === "happy" ? 1400 : 2600);
+      const duration = { thinking: 5300, talking: 6000, happy: 1400 };
+      timer = setTimeout(advance, duration[state] || 2600);
     }
     for (const state of ["idle", "thinking", "talking", "happy", "tool", "approval", "reflecting", "error", "sleeping", "offline"]) {
       const button = document.createElement("button");

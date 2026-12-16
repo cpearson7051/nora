@@ -1,5 +1,5 @@
-// Night Relay portrait. nora.png holds three 216×224 poses, then two rows
-// of 80×24 eye cels and mouth cels. Below those are the idle layers. All coordinates are native pixels.
+// Night Relay portrait. nora.png contains three head layers above the eye,
+// mouth, hair, room and jacket sprites. All coordinates are native pixels.
 (function () {
   "use strict";
 
@@ -63,26 +63,145 @@
     }
   }
 
-  // The room stays put. Shoulders lead each breath, followed by the head and
-  // the two loose locks. Whole-pixel offsets keep the sprite edges crisp.
-  function idlePose(ctx, t) {
-    const phase = t * 2 * Math.PI / 4600;
+  // Each gesture has a short rise and fall. Let the eyes lead a change of
+  // direction, then let the tips of the hair catch up with the head.
+  function gesture(t, start, end, ramp = 300) {
+    return Math.max(0, Math.min(1, (t - start) / ramp, (end - t) / ramp));
+  }
+
+  const breathMs = {
+    idle: 4600, thinking: 4100, talking: 3500, tool: 3900, approval: 4300,
+    happy: 3500, reflecting: 5400, error: 4000, sleeping: 6200, offline: 7600,
+  };
+
+  // lift and turn are offsets in native pixels. Keep them separate from
+  // breathing so a short nod doesn't move the shoulders or the background.
+  function expression(state, t, phrase) {
+    let gaze, mouth, lift = 0, turn = 0;
+    switch (state) {
+      case "idle": {
+        const beat = t % 15700;
+        if ((beat > 1150 && beat < 2450) || (beat > 9600 && beat < 11200)) gaze = "reading";
+        if ((beat > 3900 && beat < 6550) || (beat > 12700 && beat < 13900)) gaze = "looking";
+        if (beat > 4350 && beat < 6100) mouth = "smile";
+        break;
+      }
+      case "thinking": {
+        const beat = t % 8900;
+        if ((beat > 850 && beat < 1780) || (beat > 6830 && beat < 7460)) gaze = "scan";
+        if (beat > 3100 && beat < 4720) gaze = "up";
+        if (beat > 3510 && beat < 5040) mouth = "thoughtful";
+        turn = gesture(beat, 930, 1950) - gesture(beat, 3260, 4920);
+        lift = 3 * gesture(beat, 3160, 5050, 420) + gesture(beat, 6900, 7700);
+        break;
+      }
+      case "talking": {
+        const beat = t % 6900;
+        if ((beat > 1240 && beat < 2050) || (beat > 4950 && beat < 5530)) gaze = "aside";
+        turn = gesture(beat, 1330, 2200) + gesture(beat, 5010, 5690);
+        // One emphasis per phrase, even if many tokens arrive at once.
+        const accent = phrase % 2100;
+        lift = 2 * gesture(accent, 0, 630, 220) + gesture(accent, 920, 1460, 210);
+        mouth = "speech";
+        break;
+      }
+      case "tool": {
+        const beat = t % 3700;
+        if ((beat > 490 && beat < 1230) || (beat > 2190 && beat < 2630)) gaze = "scan";
+        turn = gesture(beat, 560, 1460) + gesture(beat, 2250, 2860);
+        lift = 1.5 * gesture(beat, 1390, 2040);
+        break;
+      }
+      case "approval": {
+        const beat = t % 6200;
+        gaze = beat < 1600 ? "question" : beat > 4380 && beat < 5300 ? "reading" : "direct";
+        lift = 2 * gesture(beat, 0, 1700);
+        turn = gesture(beat, 4450, 5500);
+        break;
+      }
+      case "happy": {
+        const beat = t % 5100;
+        const grin = beat > 240 && beat < 890;
+        if (grin) gaze = "grin";
+        mouth = grin ? "grin" : "open";
+        lift = 2 * gesture(beat, 0, 590, 200) + gesture(beat, 630, 1060, 200);
+        break;
+      }
+      case "error":
+        if (t < 420 || t % 4800 > 3850) gaze = "up";
+        lift = 2 * gesture(t, 0, 570, 140);
+        turn = gesture(t, 460, 970, 180) - gesture(t, 980, 1560, 180);
+        break;
+      case "reflecting":
+        gaze = "closed";
+        mouth = "smile";
+        lift = 2 * gesture(t % 7200, 900, 3900, 1100);
+        break;
+      case "sleeping":
+        gaze = "rest";
+        mouth = "rest";
+        break;
+      case "offline":
+        gaze = "closed";
+        break;
+    }
+    return { gaze, mouth, lift, turn };
+  }
+
+  function drawPose(ctx, pose, state, t, face, still) {
+    const phase = t * 2 * Math.PI / breathMs[state];
     const lift = lag => (1 - Math.cos(phase - lag)) / 2;
-    const shoulder = Math.round(3 * lift(0));
-    const head = Math.round(1.8 * lift(0.34));
-    const hair = Math.round(2 * lift(0.78));
-    const sway = Math.round(Math.sin(phase - 0.9) + 0.5 * Math.sin(phase * 1.7));
+    const depth = state === "offline" ? 0.45 : 1;
+    const shoulder = Math.round(3 * depth * lift(0));
+    const head = Math.round(1.8 * depth * lift(0.34) + face.lift);
+    const hair = Math.round(2 * depth * lift(0.78) + face.lift * 0.5);
+    const turn = Math.round(face.turn);
+    const sway = still ? 0 : Math.round(depth * (Math.sin(phase - 0.9) + 0.5 * Math.sin(phase * 1.7)));
     const layer = 272;
     ctx.drawImage(atlas, 0, layer, W, H, 0, 0, W, H);
-    // The upper part of the jacket tile holds the two curls.
     ctx.drawImage(atlas, 2 * W, layer + 140, W, H - 140, 0, 140 - shoulder, W, H - 140);
     if (shoulder) {
       ctx.drawImage(atlas, 2 * W, layer + H - 2, W, 1, 0, H - shoulder, W, shoulder);
     }
     ctx.drawImage(atlas, 530, 224, 38, 74, 140 + sway, 128 - hair, 38, 74);
-    ctx.drawImage(atlas, W, layer, W, H, 0, -head, W, H);
+    ctx.drawImage(atlas, pose * W, 0, W, H, turn, -head, W, H);
     ctx.drawImage(atlas, 569, 224, 49, 65, 34 + sway, 126 - hair, 49, 65);
-    ctx.translate(0, -head);
+    // Keep every eye, mouth and earpiece cel registered with the moving head.
+    ctx.translate(turn, -head);
+  }
+
+  const brows = { question: 216, up: 296, aside: 376, rest: 456, grin: 536 };
+  const eyes = { scan: [240, 224], direct: [240, 248], reading: [448, 224], looking: [448, 248] };
+  const lips = {
+    smile: [320, 248], open: [352, 224], grin: [416, 248],
+    thoughtful: [216, 340], rest: [248, 340],
+  };
+  // Closed, slightly open, round, wide, narrow and mid-vowel.
+  const shapes = [[320, 224], [352, 224], [384, 224], [416, 224], [352, 248], [384, 248]];
+  const syllables = [1, 5, 3, 5, 0, 4, 2, 4, 1, 5, 0, 1, 3, 5, 1, 4, 0, 5, 1, 2, 4];
+
+  function drawFace(ctx, pose, face, blink, speaking, phrase, still) {
+    const y = pose === 1 ? 82 : 72;
+    const gaze = face.gaze;
+    if (gaze === "closed") {
+      ctx.drawImage(atlas, pose * 80, 248, 80, 24, 80, y, 80, 24);
+    } else if (gaze === "rest" || gaze === "grin" || (gaze in brows && blink < 0)) {
+      ctx.drawImage(atlas, brows[gaze], 300, 80, 40, 80, y - 14, 80, 40);
+    } else if (blink >= 0) {
+      ctx.drawImage(atlas, pose * 80, blink < 50 || blink >= 150 ? 224 : 248, 80, 24, 80, y, 80, 24);
+    } else if (gaze in eyes) {
+      ctx.drawImage(atlas, ...eyes[gaze], 80, 24, 80, y, 80, 24);
+    }
+
+    let mouth = lips[face.mouth];
+    if (face.mouth === "speech") {
+      const index = Math.floor(phrase / 100) % syllables.length;
+      mouth = still ? lips.open : shapes[speaking ? syllables[index] : 0];
+    }
+    if (mouth) {
+      const [x, y] = pose === 1 ? [114, 128] : [118, 118];
+      ctx.drawImage(atlas, ...mouth, 32, 24, x, y, 32, 24);
+    }
   }
 
   class NoraSprite {
@@ -116,12 +235,15 @@
 
     talkPulse() {
       // A token burst extends a syllable. Never flap once per token.
-      this.mouthUntil = performance.now() + 175;
+      const now = performance.now();
+      if (now >= this.mouthUntil) this.phraseSince = now;
+      this.mouthUntil = now + 175;
     }
 
     flash(face, ms) {
       this.flashFace = face;
-      this.flashUntil = performance.now() + ms;
+      this.flashSince = performance.now();
+      this.flashUntil = this.flashSince + ms;
       this.tick();
     }
 
@@ -137,54 +259,28 @@
       const now = performance.now();
       const flashing = now < this.flashUntil && this.state !== "offline";
       const state = flashing ? this.flashFace : this.state;
-      const still = reduced.matches || state === "sleeping" || state === "offline";
+      const still = reduced.matches;
       this.render(state, now, still);
-      if (!still) this.timer = setTimeout(this.tick, 50);
+      if (!still) this.timer = setTimeout(this.tick, state === "offline" || state === "sleeping" ? 150 : 50);
       else if (flashing) this.timer = setTimeout(this.tick, this.flashUntil - now + 1);
     }
 
     render(state, now, still) {
       const ctx = this.ctx;
-      const t = still ? 0 : now - this.since;
+      const start = now < this.flashUntil ? this.flashSince : this.since;
+      const t = still ? 0 : now - start;
       const down = ["thinking", "tool", "error", "sleeping"].includes(state);
       const smile = ["talking", "happy", "reflecting"].includes(state);
       const pose = down ? 1 : smile ? 2 : 0;
-      ctx.save();
-      const idle = state === "idle" && !still;
-      if (idle) idlePose(ctx, t);
-      else ctx.drawImage(atlas, pose * W, 0, W, H, 0, 0, W, H);
-
-      // Look down at the chat, then back at the reader. The smile trails
-      // the gaze on the longer of the two glances.
-      const beat = t % 15700;
-      const reading = idle && ((beat > 1150 && beat < 2450) || (beat > 9600 && beat < 11200));
-      const looking = idle && ((beat > 3900 && beat < 6550) || (beat > 12700 && beat < 13900));
-
-      const eyes = (x, y) => ctx.drawImage(atlas, x, y, 80, 24, 80, down ? 82 : 72, 80, 24);
+      const speaking = state === "talking" && !still && now < this.mouthUntil;
+      const phrase = speaking ? now - this.phraseSince : 0;
+      const face = expression(state, t, phrase);
       if (now >= this.blink + 200) this.blink = now + 2400 + Math.random() * 3400;
       const blink = still ? -1 : now - this.blink;
-      if (["offline", "sleeping", "reflecting"].includes(state)) {
-        eyes(pose * 80, H + 24);
-      } else if (blink >= 0) {
-        eyes(pose * 80, H + (blink < 50 || blink >= 150 ? 0 : 24));
-      } else if (reading) {
-        eyes(448, H);
-      } else if (looking) {
-        eyes(448, H + 24);
-      } else if (state === "approval") {
-        eyes(240, H + 24);
-      } else if (down && !still && t % 5100 > 3980) {
-        eyes(240, H);
-      }
 
-      const speaking = state === "talking" && !still && now < this.mouthUntil;
-      if (idle && beat > 4350 && beat < 6100) {
-        ctx.drawImage(atlas, 320, H + 24, 32, 24, 118, 118, 32, 24);
-      } else if (smile) {
-        const mouth = speaking ? [1, 3, 1, 0, 2, 1, 3, 1, 2, 0, 1][Math.floor(t / 105) % 11]
-          : state === "happy" || (still && state === "talking") ? 1 : 0;
-        ctx.drawImage(atlas, 320 + mouth * 32, H, 32, 24, 118, 118, 32, 24);
-      }
+      ctx.save();
+      drawPose(ctx, pose, state, t, face, still);
+      drawFace(ctx, pose, face, blink, speaking, phrase, still);
       headset(ctx, state, t, speaking);
       if (this.hot && state !== "offline") icon(ctx, "heat", 87, 99, "#7fc8f8");
       ctx.restore();
