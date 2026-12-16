@@ -1,5 +1,5 @@
 // Night Relay portrait. nora.png holds three 216×224 poses, then two rows
-// of 80×24 eye cels and four 32×24 mouth cels. All coordinates are native pixels.
+// of 80×24 eye cels and mouth cels. Below those are the idle layers. All coordinates are native pixels.
 (function () {
   "use strict";
 
@@ -61,6 +61,28 @@
     } else if (glyphs[state]) {
       icon(ctx, state, state === "error" ? 55 : 54, 100, color);
     }
+  }
+
+  // The room stays put. Shoulders lead each breath, followed by the head and
+  // the two loose locks. Whole-pixel offsets keep the sprite edges crisp.
+  function idlePose(ctx, t) {
+    const phase = t * 2 * Math.PI / 4600;
+    const lift = lag => (1 - Math.cos(phase - lag)) / 2;
+    const shoulder = Math.round(3 * lift(0));
+    const head = Math.round(1.8 * lift(0.34));
+    const hair = Math.round(2 * lift(0.78));
+    const sway = Math.round(Math.sin(phase - 0.9) + 0.5 * Math.sin(phase * 1.7));
+    const layer = 272;
+    ctx.drawImage(atlas, 0, layer, W, H, 0, 0, W, H);
+    // The upper part of the jacket tile holds the two curls.
+    ctx.drawImage(atlas, 2 * W, layer + 140, W, H - 140, 0, 140 - shoulder, W, H - 140);
+    if (shoulder) {
+      ctx.drawImage(atlas, 2 * W, layer + H - 2, W, 1, 0, H - shoulder, W, shoulder);
+    }
+    ctx.drawImage(atlas, 530, 224, 38, 74, 140 + sway, 128 - hair, 38, 74);
+    ctx.drawImage(atlas, W, layer, W, H, 0, -head, W, H);
+    ctx.drawImage(atlas, 569, 224, 49, 65, 34 + sway, 126 - hair, 49, 65);
+    ctx.translate(0, -head);
   }
 
   class NoraSprite {
@@ -127,7 +149,16 @@
       const down = ["thinking", "tool", "error", "sleeping"].includes(state);
       const smile = ["talking", "happy", "reflecting"].includes(state);
       const pose = down ? 1 : smile ? 2 : 0;
-      ctx.drawImage(atlas, pose * W, 0, W, H, 0, 0, W, H);
+      ctx.save();
+      const idle = state === "idle" && !still;
+      if (idle) idlePose(ctx, t);
+      else ctx.drawImage(atlas, pose * W, 0, W, H, 0, 0, W, H);
+
+      // Look down at the chat, then back at the reader. The smile trails
+      // the gaze on the longer of the two glances.
+      const beat = t % 15700;
+      const reading = idle && ((beat > 1150 && beat < 2450) || (beat > 9600 && beat < 11200));
+      const looking = idle && ((beat > 3900 && beat < 6550) || (beat > 12700 && beat < 13900));
 
       const eyes = (x, y) => ctx.drawImage(atlas, x, y, 80, 24, 80, down ? 82 : 72, 80, 24);
       if (now >= this.blink + 200) this.blink = now + 2400 + Math.random() * 3400;
@@ -136,20 +167,27 @@
         eyes(pose * 80, H + 24);
       } else if (blink >= 0) {
         eyes(pose * 80, H + (blink < 50 || blink >= 150 ? 0 : 24));
-      } else if (state === "approval" || (state === "idle" && t % 8700 > 6800)) {
+      } else if (reading) {
+        eyes(448, H);
+      } else if (looking) {
+        eyes(448, H + 24);
+      } else if (state === "approval") {
         eyes(240, H + 24);
       } else if (down && !still && t % 5100 > 3980) {
         eyes(240, H);
       }
 
       const speaking = state === "talking" && !still && now < this.mouthUntil;
-      if (smile) {
+      if (idle && beat > 4350 && beat < 6100) {
+        ctx.drawImage(atlas, 320, H + 24, 32, 24, 118, 118, 32, 24);
+      } else if (smile) {
         const mouth = speaking ? [1, 3, 1, 0, 2, 1, 3, 1, 2, 0, 1][Math.floor(t / 105) % 11]
           : state === "happy" || (still && state === "talking") ? 1 : 0;
         ctx.drawImage(atlas, 320 + mouth * 32, H, 32, 24, 118, 118, 32, 24);
       }
       headset(ctx, state, t, speaking);
       if (this.hot && state !== "offline") icon(ctx, "heat", 87, 99, "#7fc8f8");
+      ctx.restore();
       this.canvas.style.filter = state === "offline" ? "grayscale(1) brightness(0.62)"
         : state === "sleeping" ? "brightness(0.72)" : "";
     }
