@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nora · Portrait preview</title>
+  <link rel="stylesheet" href="../ui/style.css">
+  <style>
+    body { display: grid; place-items: center; height: auto; min-height: 100vh; padding: 1rem; }
+    main { width: min(100%, 434px); min-width: 0; }
+    header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: .7rem; }
+    h1, output { margin: 0; font-size: .75rem; font-weight: normal; letter-spacing: .17em; text-transform: uppercase; }
+    output { color: var(--vrf-opus, #a99bf5); }
+    .stage { padding: 0; }
+    canvas { width: 100%; max-width: 434px; height: auto; }
+    nav { margin: 1rem 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(95px, 1fr)); gap: .4rem; }
+    button { padding-inline: .25rem; font-size: .75rem; text-transform: capitalize; }
+    button[aria-pressed="true"] { background: var(--vrf-violet-soft); border-color: var(--vrf-violet); color: #d0bcff; }
+    footer { display: flex; justify-content: space-between; gap: 1rem; align-items: center; color: var(--vrf-text-muted); font-size: .75rem; }
+    input { accent-color: var(--vrf-violet); vertical-align: middle; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><h1>Nora / Night Relay</h1><output>idle</output></header>
+    <div class="stage"><canvas aria-label="Nora at her desk"></canvas></div>
+    <nav aria-label="Portrait state"></nav>
+    <footer><label><input type="checkbox"> Hot GPU</label><button id="cycle" aria-pressed="false">Play conversation</button></footer>
+  </main>
+  <script src="../ui/sprite.js"></script>
+  <script>
+    const sprite = new NoraSprite(document.querySelector("canvas"));
+    const cycle = document.querySelector("#cycle");
+    const nav = document.querySelector("nav");
+    const conversation = ["idle", "thinking", "tool", "approval", "thinking", "talking", "happy"];
+    let speech, timer, step;
+    function show(state) {
+      clearInterval(speech);
+      sprite.setState(state);
+      document.querySelector("output").textContent = state;
+      for (const button of nav.children) button.setAttribute("aria-pressed", button.textContent === state);
+      if (state === "talking") {
+        let n = 0;
+        sprite.talkPulse();
+        speech = setInterval(() => { if (n++ % 19 < 15) sprite.talkPulse(); }, 96);
+      }
+    }
+    function stop() {
+      clearTimeout(timer);
+      timer = null;
+      cycle.setAttribute("aria-pressed", "false");
+      cycle.textContent = "Play conversation";
+    }
+    function advance() {
+      const state = conversation[step++];
+      show(state);
+      if (step === conversation.length) step = 0;
+      timer = setTimeout(advance, state === "talking" ? 4200 : state === "happy" ? 1400 : 2600);
+    }
+    for (const state of ["idle", "thinking", "talking", "happy", "tool", "approval", "reflecting", "error", "sleeping", "offline"]) {
+      const button = document.createElement("button");
+      button.textContent = state;
+      button.onclick = () => { stop(); show(state); };
+      nav.append(button);
+    }
+    cycle.onclick = () => {
+      if (timer) { stop(); show("idle"); return; }
+      cycle.setAttribute("aria-pressed", "true");
+      cycle.textContent = "Stop";
+      step = 1;
+      advance();
+    };
+    document.querySelector("input").onchange = event => sprite.setHot(event.target.checked);
+    show("idle");
+  </script>
+</body>
+</html>

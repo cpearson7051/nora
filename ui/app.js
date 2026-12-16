@@ -387,7 +387,7 @@
     $("conn-text").textContent = text;
   }
 
-  // Scale the portrait by whole pixels so the art stays crisp.
+  // Fit the larger portrait even when the header is smaller than one native frame.
   const stage = $("stage");
   const canvas = $("sprite");
   function fitPortrait() {
@@ -396,13 +396,11 @@
     const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
     const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
     const w = window.NoraSprite.WIDTH, h = window.NoraSprite.HEIGHT;
-    let scale = narrow
-      ? Math.floor((window.innerHeight * 0.28) / h)
-      : Math.floor(Math.min((stage.clientWidth - padX) / w, (stage.clientHeight - padY) / h));
-    if (narrow) scale = Math.min(scale, 2);
-    scale = Math.max(1, Math.min(scale, 8));
-    canvas.style.width = w * scale + "px";
-    canvas.style.height = h * scale + "px";
+    const scale = narrow
+      ? Math.min(0.5, window.innerHeight * 0.2 / h)
+      : Math.min((stage.clientWidth - padX) / w, (stage.clientHeight - padY) / h, 3);
+    canvas.style.width = Math.round(w * scale) + "px";
+    canvas.style.height = Math.round(h * scale) + "px";
   }
   new ResizeObserver(fitPortrait).observe(stage);
   window.addEventListener("resize", fitPortrait);
