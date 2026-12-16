@@ -3,15 +3,14 @@ from __future__ import annotations
 import json as jsonlib
 import logging
 import re
-from dataclasses import dataclass
-from typing import AsyncIterator
+from dataclasses import dataclass, field
 
-from nora.llm.ollama_client import OllamaClient, ChatResponse, ToolCall
-from nora.parsers.base import PromptTemplate
+from nora.llm.client import LLMClient, ChatResponse, ToolCall
+from nora.llm.prompt import PromptTemplate
 
 logger = logging.getLogger(__name__)
 
-# Tool definitions for the Ollama chat API (OpenAI-compatible format)
+# Tool definitions (OpenAI function-calling format)
 BRAIN_TOOLS = [
     {
         "type": "function",
@@ -115,7 +114,7 @@ BRAIN_TOOLS = [
         "type": "function",
         "function": {
             "name": "check_item",
-            "description": "Mark a checklist item as done or skipped. Call this after completing a step from your checklist.",
+            "description": "Mark a checklist item of the active goal as done or skipped. Only use while a goal is active.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -136,7 +135,7 @@ BRAIN_TOOLS = [
         "type": "function",
         "function": {
             "name": "complete_goal",
-            "description": "Mark the current goal as completed. Call this when all checklist items are done.",
+            "description": "Mark the active goal as completed. Only use while a goal is active and its checklist is done.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -151,6 +150,19 @@ BRAIN_TOOLS = [
     },
 ]
 
+GOAL_TOOLS = {"set_goal", "check_item", "complete_goal"}
+
+# Rough chars-per-token for mixed English/code; deliberately conservative.
+CHARS_PER_TOKEN = 3.2
+_TOOLS_TOKENS = int(len(jsonlib.dumps(BRAIN_TOOLS)) / CHARS_PER_TOKEN)
+# Room kept free in the first request for tool results in later loop iterations.
+_LOOP_RESERVE_TOKENS = 1000
+_TRIMMED_NOTE = "\n[...output trimmed to fit the context window...]"
+
+
+def estimate_tokens(messages: list[dict]) -> int:
+    return int(len(jsonlib.dumps(messages, ensure_ascii=False)) / CHARS_PER_TOKEN) + _TOOLS_TOKENS
+
 
 @dataclass
 class BrainAction:
@@ -160,97 +172,58 @@ class BrainAction:
     content: str = ""           # Response text or file contents
     path: str = ""              # File path (for file operations)
     command: str = ""           # Shell command (for run_command)
-    raw_args: dict = None       # Raw tool call arguments (for non-standard actions)
-
-    def __post_init__(self):
-        if self.raw_args is None:
-            self.raw_args = {}
+    raw_args: dict = field(default_factory=dict)
+    call_id: str = ""           # Tool-call id, echoed back with the tool result
 
 
-def chat_response_to_actions(response: ChatResponse) -> list[BrainAction]:
-    """Convert a ChatResponse (text + tool_calls) into BrainActions."""
-    actions: list[BrainAction] = []
-
-    # If the model produced text, show it to the user first
-    if response.text and response.text.strip():
-        actions.append(BrainAction(
-            action="respond",
-            content=response.text.strip(),
-        ))
-
-    # Then execute any tool calls
-    for tc in response.tool_calls:
-        args = tc.arguments
-        actions.append(BrainAction(
-            action=tc.name,
-            content=args.get("content", "") or args.get("description", "") or args.get("summary", ""),
-            path=args.get("path", ""),
-            command=args.get("command", ""),
-            raw_args=args,
-        ))
-
-    # Fallback: if nothing came back at all
-    if not actions:
-        logger.warning("Brain produced no text and no tool calls")
-        actions.append(BrainAction(
-            action="respond",
-            content="I'm not sure how to respond to that.",
-        ))
-
-    return actions
+def tool_call_to_action(tc: ToolCall) -> BrainAction:
+    args = tc.arguments
+    return BrainAction(
+        action=tc.name,
+        content=args.get("content", "") or args.get("description", "") or args.get("summary", ""),
+        path=args.get("path", ""),
+        command=args.get("command", ""),
+        raw_args=args,
+        call_id=tc.id,
+    )
 
 
 def extract_text_tool_calls(text: str) -> list[ToolCall]:
     """Fallback: extract tool calls embedded in model text.
 
-    Some models (especially community/abliterated variants) don't use
-    Ollama's native tool-calling API but instead output tool calls as text.
-    This catches common patterns:
+    Some models or server templates don't use native tool calls and print them
+    as text instead. This catches common patterns:
       - Qwen-style: <tool_call>{"name": "...", "arguments": {...}}</tool_call>
       - Code blocks: ```tool_call\n{...}\n```
       - Bare JSON with function name/arguments keys
     """
     tool_calls: list[ToolCall] = []
 
-    # Pattern 1: <tool_call> tags (Qwen3.5 format)
-    for match in re.finditer(
-        r'<tool_call>\s*(\{.*?\})\s*</tool_call>', text, re.DOTALL
-    ):
+    for match in re.finditer(r'<tool_call>\s*(\{.*?\})\s*</tool_call>', text, re.DOTALL):
         try:
             data = jsonlib.loads(match.group(1))
-            tool_calls.append(ToolCall(
-                name=data.get("name", ""),
-                arguments=data.get("arguments", {}),
-            ))
+            tool_calls.append(ToolCall(name=data.get("name", ""), arguments=data.get("arguments", {})))
         except (jsonlib.JSONDecodeError, AttributeError):
             continue
 
-    # Pattern 2: ```tool_call code blocks
-    for match in re.finditer(
-        r'```tool_call\s*\n(\{.*?\})\s*\n```', text, re.DOTALL
-    ):
+    for match in re.finditer(r'```tool_call\s*\n(\{.*?\})\s*\n```', text, re.DOTALL):
         try:
             data = jsonlib.loads(match.group(1))
-            tool_calls.append(ToolCall(
-                name=data.get("name", ""),
-                arguments=data.get("arguments", {}),
-            ))
+            tool_calls.append(ToolCall(name=data.get("name", ""), arguments=data.get("arguments", {})))
         except (jsonlib.JSONDecodeError, AttributeError):
             continue
 
-    # Pattern 3: {"name": "tool_name", "arguments": {...}} anywhere in text
     if not tool_calls:
         for match in re.finditer(
-            r'\{\s*"name"\s*:\s*"(\w+)"\s*,\s*"arguments"\s*:\s*(\{[^}]*\})\s*\}',
-            text,
+            r'\{\s*"name"\s*:\s*"(\w+)"\s*,\s*"arguments"\s*:\s*(\{[^}]*\})\s*\}', text,
         ):
             try:
-                name = match.group(1)
-                args = jsonlib.loads(match.group(2))
-                tool_calls.append(ToolCall(name=name, arguments=args))
+                tool_calls.append(ToolCall(name=match.group(1), arguments=jsonlib.loads(match.group(2))))
             except (jsonlib.JSONDecodeError, AttributeError):
                 continue
 
+    for i, tc in enumerate(tool_calls):
+        tc.id = tc.id or f"text_call_{i}"
     return tool_calls
 
 
@@ -261,153 +234,165 @@ def strip_tool_call_tags(text: str) -> str:
     return text.strip()
 
 
+def normalize_turns(turns: list[dict]) -> list[dict]:
+    """Merge consecutive same-role turns and drop empty ones, so the history
+    alternates user/assistant and starts with a user turn."""
+    out: list[dict] = []
+    for t in turns:
+        content = (t.get("content") or "").strip()
+        if not content or t.get("role") not in ("user", "assistant"):
+            continue
+        if out and out[-1]["role"] == t["role"]:
+            out[-1]["content"] += "\n" + content
+        else:
+            out.append({"role": t["role"], "content": content})
+    while out and out[0]["role"] != "user":
+        out.pop(0)
+    return out
+
+
+@dataclass
+class Conversation:
+    """Messages for one brain task: system prompt, prior turns, and the current
+    exchange (the new user message plus any tool-call loop that follows)."""
+
+    system: str
+    history: list[dict]
+    current: list[dict]
+    max_prompt_tokens: int = 6000
+
+    def add_assistant(self, text: str, tool_calls: list[ToolCall]):
+        msg: dict = {"role": "assistant", "content": text or ""}
+        if tool_calls:
+            msg["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {"name": tc.name, "arguments": jsonlib.dumps(tc.arguments)},
+                }
+                for tc in tool_calls
+            ]
+        self.current.append(msg)
+
+    def add_tool_result(self, call_id: str, output: str):
+        self.current.append({"role": "tool", "tool_call_id": call_id, "content": output})
+
+    def add_user(self, content: str):
+        self.current.append({"role": "user", "content": content})
+
+    def messages(self) -> list[dict]:
+        """Assemble the request, trimming to fit max_prompt_tokens.
+
+        Oldest history turns go first; then older tool outputs in the current
+        exchange are shortened. The system prompt and the new message are kept."""
+        history = list(self.history)
+        current = [dict(m) for m in self.current]
+        sys_msg = {"role": "system", "content": self.system}
+
+        def total() -> int:
+            return estimate_tokens([sys_msg, *history, *current])
+
+        budget = self.max_prompt_tokens
+        if len(current) == 1:  # first request: leave room for the tool loop
+            budget -= _LOOP_RESERVE_TOKENS
+        while history and total() > budget:
+            history.pop(0)
+            while history and history[0]["role"] != "user":
+                history.pop(0)
+
+        if total() > self.max_prompt_tokens:
+            # Oldest tool outputs first; the newest is shortened only as a last resort.
+            for i in [i for i, m in enumerate(current) if m["role"] == "tool"]:
+                if total() <= self.max_prompt_tokens:
+                    break
+                content = current[i]["content"]
+                if not content.endswith(_TRIMMED_NOTE):
+                    current[i]["content"] = content[:400] + _TRIMMED_NOTE
+
+        if total() > self.max_prompt_tokens:
+            logger.warning("Prompt still ~%d tokens after trimming (budget %d)", total(), self.max_prompt_tokens)
+        return [sys_msg, *history, *current]
+
+
 class Brain:
-    """Main brain — uses Ollama chat API with native tool calling."""
+    """Nora's main model: real chat turns, native tool calling, streamed output."""
 
     def __init__(
         self,
-        client: OllamaClient,
+        client: LLMClient,
         template: PromptTemplate,
+        owner: str = "your user",
         timeout_seconds: float | None = None,
+        max_prompt_tokens: int = 6000,
     ):
         self.client = client
         self.template = template
+        self.owner = owner
         self.timeout_seconds = timeout_seconds
+        self.max_prompt_tokens = max_prompt_tokens
 
-    def build_messages(
-        self,
-        briefing: str,
-        user_input: str,
-        recent_context: str = "",
-        memory_context: str = "",
-        relationship_context: str = "",
-        working_context: str = "",
-        specialist_context: str = "",
-        personality_context: str = "",
-        goal_context: str = "",
-    ) -> list[dict]:
-        """Build the initial chat message list from context."""
-        context = self.template.render(
-            briefing=briefing,
-            user_input=user_input,
-            recent_context=recent_context or "No conversation history yet.",
-            memory_context=memory_context or "No long-term memories yet.",
-            relationship_context=relationship_context or "New user, no relationship data yet.",
-            working_context=working_context or "No active task context.",
-            specialist_context=specialist_context or "No specialist analysis yet.",
-            personality_context=personality_context or "No personality developed yet — be yourself.",
-            goal_context=goal_context or "",
-        )
-
-        return [
-            {"role": "system", "content": self.template.system},
-            {"role": "user", "content": context},
+    def system_prompt(self, sections: dict[str, str]) -> str:
+        """Character prompt followed by the non-empty context sections."""
+        parts = [self.template.render_system(owner=self.owner).strip()]
+        headings = [
+            ("now", "Right now"),
+            ("personality_context", "How you've come across so far"),
+            ("memory_context", "Things you remember (use only if they relate to what's being discussed)"),
+            ("relationship_context", "About the person you're talking with"),
+            ("goal_context", "Active goal"),
+            ("specialist_context", "Specialist analysis (treat as reliable; don't redo it)"),
+            ("working_context", "This task so far"),
         ]
+        for key, heading in headings:
+            text = (sections.get(key) or "").strip()
+            if text:
+                parts.append(f"## {heading}\n{text}")
+        return "\n\n".join(parts)
 
-    async def think(self, **kwargs) -> list[BrainAction]:
-        """Generate a response using the chat API (non-streaming)."""
-        messages = self.build_messages(**kwargs)
-
-        response = await self.client.chat(
-            model=self.template.model,
-            messages=messages,
-            tools=BRAIN_TOOLS,
-            temperature=self.template.temperature,
-            max_tokens=self.template.max_tokens,
-            timeout_seconds=self.timeout_seconds,
+    def start(self, sections: dict[str, str], history: list[dict], user_message: str) -> Conversation:
+        return Conversation(
+            system=self.system_prompt(sections),
+            history=normalize_turns(history),
+            current=[{"role": "user", "content": user_message}],
+            max_prompt_tokens=self.max_prompt_tokens,
         )
 
-        logger.debug(
-            "Brain response: text=%s, tool_calls=%d",
-            (response.text[:200] if response.text else "(none)"),
-            len(response.tool_calls),
-        )
+    async def stream(
+        self, convo: Conversation, on_token=None,
+    ) -> tuple[list[BrainAction], ChatResponse | None]:
+        """Run one model call. Text streams to on_token as it arrives.
 
-        return chat_response_to_actions(response)
-
-    async def think_stream(self, on_token=None, **kwargs) -> list[BrainAction]:
-        """Generate a response with streaming text output (initial turn).
-
-        Args:
-            on_token: async callback called with each text token for real-time display.
-        """
-        messages = self.build_messages(**kwargs)
-        return await self._stream_from_messages(messages, on_token)
-
-    async def continue_stream(
-        self, messages: list[dict], on_token=None,
-    ) -> list[BrainAction]:
-        """Continue a multi-turn conversation with streaming (after tool results).
-
-        Args:
-            messages: The accumulated message history including tool results.
-            on_token: async callback for real-time display.
-        """
-        return await self._stream_from_messages(messages, on_token)
-
-    async def _stream_from_messages(
-        self, messages: list[dict], on_token=None,
-    ) -> list[BrainAction]:
-        """Stream a response from a message list. Shared by think_stream and continue_stream."""
+        Returns the actions to execute (tool calls, then a '_streamed_respond'
+        carrying the already-displayed text for memory) and the raw response.
+        The assistant message is appended to the conversation."""
         async for token in self.client.chat_stream(
-            model=self.template.model,
-            messages=messages,
+            messages=convo.messages(),
             tools=BRAIN_TOOLS,
             temperature=self.template.temperature,
             max_tokens=self.template.max_tokens,
             timeout_seconds=self.timeout_seconds,
+            think=self.template.think,
         ):
             if on_token:
                 await on_token(token)
 
-        # Get the full response after streaming completes
         response = self.client.last_stream_result
         if response is None:
-            return [BrainAction(action="respond", content="")]
+            return [], None
 
-        # Collect native tool calls
         tool_calls = list(response.tool_calls)
-
-        # Fallback: if no native tool calls, check if the model embedded them in text
         clean_text = response.text or ""
-        if not tool_calls and response.text:
-            text_tool_calls = extract_text_tool_calls(response.text)
-            if text_tool_calls:
-                logger.info(
-                    "No native tool_calls, but extracted %d from text (fallback)",
-                    len(text_tool_calls),
-                )
-                tool_calls = text_tool_calls
-                # Strip tool call markup from the text saved to memory
-                clean_text = strip_tool_call_tags(response.text)
-            else:
-                logger.debug(
-                    "Brain produced text only, no tool calls (native or text). "
-                    "Text: %s", response.text[:200],
-                )
+        if not tool_calls and clean_text:
+            text_calls = extract_text_tool_calls(clean_text)
+            if text_calls:
+                logger.info("No native tool calls; extracted %d from text", len(text_calls))
+                tool_calls = text_calls
+                clean_text = strip_tool_call_tags(clean_text)
 
-        # For streaming, the text was already displayed token-by-token.
-        # Only return tool call actions (text is already shown).
-        actions: list[BrainAction] = []
+        convo.add_assistant(clean_text.strip(), tool_calls)
 
-        for tc in tool_calls:
-            args = tc.arguments
-            actions.append(BrainAction(
-                action=tc.name,
-                content=args.get("content", "") or args.get("description", "") or args.get("summary", ""),
-                path=args.get("path", ""),
-                command=args.get("command", ""),
-                raw_args=args,
-            ))
-
-        # Record the clean text as a respond action (for memory, but skip display)
-        if clean_text and clean_text.strip():
-            actions.append(BrainAction(
-                action="_streamed_respond",  # Special: already displayed, just save to memory
-                content=clean_text.strip(),
-            ))
-
-        if not actions:
-            actions.append(BrainAction(action="respond", content=""))
-
-        return actions
+        actions = [tool_call_to_action(tc) for tc in tool_calls]
+        if clean_text.strip():
+            # Already shown token-by-token; the orchestrator only saves and routes it.
+            actions.append(BrainAction(action="_streamed_respond", content=clean_text.strip()))
+        return actions, response

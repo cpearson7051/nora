@@ -36,6 +36,15 @@ PLAIN = ""
 
 # ── Core helpers ─────────────────────────────────────────────────────
 
+_enabled = True
+
+
+def set_enabled(enabled: bool):
+    """Turn terminal output off (service mode: there is no terminal)."""
+    global _enabled
+    _enabled = enabled
+
+
 def styled(*parts: tuple[str, str], end: str = "\n"):
     """Print styled text.  Each part is ``(style, text)``.
 
@@ -43,16 +52,22 @@ def styled(*parts: tuple[str, str], end: str = "\n"):
 
         styled(("bold fg:ansicyan", "Nora:"), ("", " hello"))
     """
+    if not _enabled:
+        return
     print_formatted_text(FormattedText(list(parts)), end=end)
 
 
 def plain(text: str, end: str = "\n"):
     """Print unstyled text through prompt_toolkit's output."""
+    if not _enabled:
+        return
     print_formatted_text(FormattedText([("", text)]), end=end)
 
 
 def write_token(text: str):
     """Write a plain-text streaming token directly to stdout."""
+    if not _enabled:
+        return
     sys.stdout.write(text)
     sys.stdout.flush()
 

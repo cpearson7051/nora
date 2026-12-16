@@ -1,8 +1,9 @@
 name: coding_brain
-model: qwen2.5-coder:14b
+# Informational: runs on the same chat server as the brain (a second call per technical request).
+model: qwen3.5-9b
+think: false
 temperature: 0.2
 max_tokens: 1600
-output_format: text
 system: |
   You are Nora's coding and sysadmin specialist.
 

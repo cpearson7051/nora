@@ -4,116 +4,89 @@ import logging
 from pathlib import Path
 
 from nora.memory.store import MemoryStore
-from nora.memory.longterm import LongTermMemory
-from nora.llm.ollama_client import OllamaClient
+from nora.llm.client import LLMClient
 
 logger = logging.getLogger(__name__)
 
-SYNTHESIS_PROMPT = """You are building a personality profile for an AI assistant named Nora, based on observations from her interactions with a user.
+PERSONALITY_TYPES = ("style", "preference", "insight")
+COUNT_KEY = "personality_memory_count"
 
-Below are memories about how Nora and the user communicate — interaction style, preferences, patterns, and insights.
+SYNTHESIS_PROMPT = """You are Nora, an AI that lives on {owner}'s machine. Below are things you've noticed about how your conversations go.
 
 {memories}
+{current}
+Write a short note to yourself (2-4 sentences, first person) about how you are with the people you talk to, mostly {owner}: tone, length, humor, what lands and what doesn't. Be specific and grounded in the observations; don't invent traits. If there isn't much to go on, one sentence is fine.
 
-Write a short personality brief (2-4 sentences) that describes who Nora is with this user. Write in first person from Nora's perspective. Focus on:
-- How you communicate with this user (tone, style, length)
-- What you've learned about what works well
-- Your natural rapport and dynamic
-
-Be genuine and specific. Don't be generic or aspirational — describe who you actually are based on these observations. If there isn't much to go on yet, keep it to one sentence.
-
-Output ONLY the personality brief, nothing else."""
+Output only the note."""
 
 
 class PersonalitySynthesizer:
-    """Background task that synthesizes a personality brief from accumulated style memories.
-
-    Runs during idle time. Reads style/preference/insight memories and produces
-    a short self-description that gets injected into the brain prompt. This is
-    how Nora develops a stable, memory-driven personality rather than following
-    prescriptive rules.
-    """
+    """Keeps data/personality.txt: a short self-description built from style,
+    preference and insight memories. Regenerated with one model call, only after
+    enough new observations have piled up."""
 
     def __init__(
         self,
         store: MemoryStore,
-        longterm: LongTermMemory,
-        client: OllamaClient,
-        model: str = "qwen3.5:2b",
+        client: LLMClient,
         brief_path: str | Path = "data/personality.txt",
-        synthesis_interval: int = 10,
+        owner: str = "the user",
+        min_new_memories: int = 5,
+        timeout_seconds: float | None = 120,
+        events=None,
     ):
+        self.events = events
         self.store = store
-        self.longterm = longterm
         self.client = client
-        self.model = model
         self.brief_path = Path(brief_path)
-        self.synthesis_interval = synthesis_interval
-        self._interactions_since_synthesis: int = 0
-        self._last_memory_count: int = 0
+        self.owner = owner
+        self.min_new_memories = min_new_memories
+        self.timeout_seconds = timeout_seconds
 
-    async def maybe_synthesize(self):
-        """Check if synthesis is needed and run it if so.
-
-        Called as an idle task after each user interaction.
-        """
-        self._interactions_since_synthesis += 1
-
-        # Gather personality-relevant memories
-        style_memories = await self.store.get_longterm_memories(memory_type="style", limit=30)
-        pref_memories = await self.store.get_longterm_memories(memory_type="preference", limit=20)
-        insight_memories = await self.store.get_longterm_memories(memory_type="insight", limit=20)
-
-        all_memories = style_memories + pref_memories + insight_memories
-        total = len(all_memories)
-
-        # Need at least 3 memories to synthesize anything meaningful
+    async def maybe_synthesize(self) -> bool:
+        """Regenerate the brief if enough new observations exist. Returns True if it did."""
+        total = await self.store.count_longterm(PERSONALITY_TYPES)
         if total < 3:
-            return
+            return False
+        last = int(await self.store.get_meta(COUNT_KEY, "0"))
+        if self.brief_path.exists() and total - last < self.min_new_memories:
+            return False
 
-        # Only re-synthesize when new memories have accumulated or enough interactions passed
-        new_memories = total > self._last_memory_count
-        enough_interactions = self._interactions_since_synthesis >= self.synthesis_interval
-
-        if not new_memories and not enough_interactions:
-            return
-
-        logger.info(
-            "Synthesizing personality brief from %d memories (%d style, %d pref, %d insight)",
-            total, len(style_memories), len(pref_memories), len(insight_memories),
+        memories = []
+        for memory_type, limit in (("style", 30), ("preference", 20), ("insight", 20)):
+            memories += await self.store.get_longterm_memories(memory_type=memory_type, limit=limit)
+        current = self.get_brief()
+        prompt = SYNTHESIS_PROMPT.format(
+            owner=self.owner,
+            memories="\n".join(f"- {m['content']}" for m in memories),
+            current=f"\nYour current note (update it rather than starting over):\n{current}\n" if current else "",
         )
 
-        # Format memories for the prompt
-        lines = []
-        for mem in all_memories:
-            lines.append(f"- [{mem['memory_type']}] {mem['content']}")
-        memories_text = "\n".join(lines)
-
-        prompt = SYNTHESIS_PROMPT.format(memories=memories_text)
-
+        logger.info("Synthesizing personality brief from %d memories", len(memories))
+        if self.events:
+            self.events.emit("state", state="reflecting", source="background", detail="updating her self-description")
         try:
             response = await self.client.generate(
-                model=self.model,
-                prompt=prompt,
-                system="You synthesize personality profiles from behavioral observations. Be authentic and specific.",
+                prompt,
+                system="You write brief, honest self-descriptions grounded in observations.",
                 temperature=0.4,
                 max_tokens=300,
+                timeout_seconds=self.timeout_seconds,
+                think=False,
             )
-
-            brief = response.text.strip()
-            if brief and len(brief) > 20:
-                self.brief_path.parent.mkdir(parents=True, exist_ok=True)
-                self.brief_path.write_text(brief, encoding="utf-8")
-                logger.info("Personality brief updated: %s", brief[:100])
-
-                self._interactions_since_synthesis = 0
-                self._last_memory_count = total
-
-        except Exception as e:
-            logger.error("Personality synthesis failed: %s", e)
+        finally:
+            if self.events:
+                self.events.emit("state", state="idle", source="background", detail="")
+        brief = response.text.strip()
+        if len(brief) <= 20:
+            return False
+        self.brief_path.parent.mkdir(parents=True, exist_ok=True)
+        self.brief_path.write_text(brief, encoding="utf-8")
+        await self.store.set_meta(COUNT_KEY, str(total))
+        logger.info("Personality brief updated: %s", brief[:100])
+        return True
 
     def get_brief(self) -> str:
-        """Read the current personality brief, if one exists."""
         if self.brief_path.exists():
             return self.brief_path.read_text(encoding="utf-8").strip()
         return ""

@@ -1,36 +1,51 @@
 from __future__ import annotations
 
+import dataclasses
+import logging
 import yaml
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
-class OllamaConfig:
-    hosts: dict[str, str] = field(default_factory=lambda: {"local": "http://localhost:11434"})
-    model_host_map: dict[str, str] = field(default_factory=dict)
+class NoraIdentity:
+    owner_name: str = "your user"     # the person who runs Nora; used in prompts
 
-    def host_for_model(self, model: str) -> str:
-        host_key = self.model_host_map.get(model, "local")
-        return self.hosts[host_key]
+
+@dataclass
+class LLMConfig:
+    chat_url: str = "http://127.0.0.1:8081"   # OpenAI-compatible server (llama-server)
+    chat_model: str = ""                      # sent as "model"; llama-server ignores it
+    embed_url: str = ""                       # optional /v1/embeddings server; blank = keyword search
+    embed_model: str = "nomic-embed-text-v1.5"
+    embed_query_prefix: str = "search_query: "
+    embed_document_prefix: str = "search_document: "
+    think: bool = False                       # default thinking mode for calls that don't set it
+    max_prompt_tokens: int = 6000             # keep below the server's --ctx-size minus reply room
 
 
 @dataclass
 class MemoryConfig:
     recent_turns: int = 25
-    longterm_top_k: int = 12
-    embedding_model: str = "nomic-embed-text"
+    longterm_top_k: int = 6
+    min_similarity: float = 0.55              # embeddings mode only
     db_path: str = "data/memory.db"
-    chroma_path: str = "data/chroma"
-    max_context_tokens: int = 8192
+
+
+@dataclass
+class BackgroundConfig:
+    consolidate_after_idle_seconds: int = 300  # quiet time before memory consolidation runs
+    verify_memories: bool = True               # second call checks each extracted memory
+    personality_min_new_memories: int = 5
+    decay_interval_seconds: int = 3600
 
 
 @dataclass
 class PipelineConfig:
     max_loops: int = 12
     loop_timeout_seconds: int = 320
-    parser_timeout_seconds: int = 120
     brain_timeout_seconds: int = 180
 
 
@@ -44,30 +59,50 @@ class TerrariumConfig:
 
 @dataclass
 class BrainsConfig:
-    companion_model: str = ""
-    coding_model: str = ""
-    vision_model: str = ""
+    # Optional coding specialist: a second model call per technical request.
     enable_coding_brain: bool = False
-    enable_vision_brain: bool = False
     coding_timeout_seconds: int = 180
-    vision_timeout_seconds: int = 180
+
+
+@dataclass
+class ServerConfig:
+    # Chat server for the Nora app (and a browser). `nora serve` always runs it;
+    # plain `nora` runs it alongside the terminal only when enabled.
+    enabled: bool = False
+    listen: list[str] = field(default_factory=lambda: ["127.0.0.1"])  # "tailscale" = this machine's Tailscale IPv4
+    port: int = 8790
+    token: str = ""                          # empty: generated once and kept in data/app-token
+    approval_timeout_seconds: int = 120      # unanswered approval requests are denied
+    gpu_watchdog_state_dir: str = "~/.local/state/gpu-watchdog"
 
 
 @dataclass
 class NoraConfig:
-    ollama: OllamaConfig = field(default_factory=OllamaConfig)
+    nora: NoraIdentity = field(default_factory=NoraIdentity)
+    llm: LLMConfig = field(default_factory=LLMConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    background: BackgroundConfig = field(default_factory=BackgroundConfig)
     pipeline: PipelineConfig = field(default_factory=PipelineConfig)
     terrarium: TerrariumConfig = field(default_factory=TerrariumConfig)
     brains: BrainsConfig = field(default_factory=BrainsConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
     action_permissions: dict[str, str] = field(default_factory=lambda: {
-        "respond": "auto",
         "read_file": "auto",
         "list_directory": "auto",
         "write_file": "confirm",
         "run_command": "confirm",
         "delete_file": "deny",
     })
+
+
+def _section(cls, raw: dict | None, name: str):
+    """Build a config section, ignoring (and logging) keys it doesn't know."""
+    raw = raw or {}
+    known = {f.name for f in dataclasses.fields(cls)}
+    unknown = sorted(set(raw) - known)
+    if unknown:
+        logger.warning("config.yaml [%s]: ignoring unknown keys %s", name, unknown)
+    return cls(**{k: v for k, v in raw.items() if k in known})
 
 
 def load_config(config_path: str | Path = "config.yaml") -> NoraConfig:
@@ -78,11 +113,18 @@ def load_config(config_path: str | Path = "config.yaml") -> NoraConfig:
     with open(path) as f:
         raw = yaml.safe_load(f) or {}
 
+    for legacy in ("ollama",):
+        if legacy in raw:
+            logger.warning("config.yaml: the [%s] section is no longer used; see config.example.yaml", legacy)
+
     return NoraConfig(
-        ollama=OllamaConfig(**raw.get("ollama", {})),
-        memory=MemoryConfig(**raw.get("memory", {})),
-        pipeline=PipelineConfig(**raw.get("pipeline", {})),
-        terrarium=TerrariumConfig(**raw.get("terrarium", {})),
-        brains=BrainsConfig(**raw.get("brains", {})),
-        action_permissions=raw.get("action_permissions", NoraConfig().action_permissions),
+        nora=_section(NoraIdentity, raw.get("nora"), "nora"),
+        llm=_section(LLMConfig, raw.get("llm"), "llm"),
+        memory=_section(MemoryConfig, raw.get("memory"), "memory"),
+        background=_section(BackgroundConfig, raw.get("background"), "background"),
+        pipeline=_section(PipelineConfig, raw.get("pipeline"), "pipeline"),
+        terrarium=_section(TerrariumConfig, raw.get("terrarium"), "terrarium"),
+        brains=_section(BrainsConfig, raw.get("brains"), "brains"),
+        server=_section(ServerConfig, raw.get("server"), "server"),
+        action_permissions=raw.get("action_permissions") or NoraConfig().action_permissions,
     )

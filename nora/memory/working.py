@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 @dataclass
@@ -33,7 +33,7 @@ class WorkingMemory:
         self.loop_count = 0
         self.task_active = True
         self.context_notes = []
-        self.started_at = datetime.utcnow()
+        self.started_at = datetime.now(timezone.utc)
 
     def add_parse_result(self, parser_name: str, data: dict[str, str]):
         self.parsed_data[parser_name] = data
@@ -71,23 +71,6 @@ class WorkingMemory:
             parts.append(context)
         return "\n".join(parts)
 
-    def to_context_string(self) -> str:
-        """Serialize current working memory into a string for prompt injection."""
-        parts = []
-        if self.current_input:
-            parts.append(f"Current input: {self.current_input}")
-        if self.route_kind and self.route_kind != "general":
-            route = f"Task route: {self.route_kind}"
-            if self.route_reason:
-                route += f" ({self.route_reason})"
-            parts.append(route)
-        if self.context_notes:
-            parts.append("Notes: " + "; ".join(self.context_notes))
-        if self.action_results:
-            parts.append("Previous actions this task:")
-            for ar in self.action_results:
-                status = "OK" if ar["success"] else "FAILED"
-                parts.append(f"  [{status}] {ar['action']}: {ar['result'][:200]}")
-        if self.loop_count > 0:
-            parts.append(f"Loop iteration: {self.loop_count}")
-        return "\n".join(parts)
+    def notes_string(self) -> str:
+        """Notes for the brain prompt. Tool results travel as tool messages instead."""
+        return "\n".join(f"- {note}" for note in self.context_notes)

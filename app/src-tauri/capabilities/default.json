@@ -1,0 +1,9 @@
+{
+  "identifier": "default",
+  "description": "Nora's window: the core APIs plus keep-on-top.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-always-on-top"
+  ]
+}

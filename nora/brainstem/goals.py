@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +15,7 @@ class GoalStep:
     action: str
     result_summary: str
     success: bool
-    timestamp: datetime = field(default_factory=datetime.utcnow)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 @dataclass
@@ -37,7 +37,7 @@ class Goal:
     steps: list[GoalStep] = field(default_factory=list)
     checklist: list[ChecklistItem] = field(default_factory=list)
     max_steps: int = 50
-    created_at: datetime = field(default_factory=datetime.utcnow)
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     last_step_at: datetime | None = None
     stuck_reason: str = ""
 
@@ -88,7 +88,7 @@ class Goal:
             result_summary=result[:300],
             success=success,
         ))
-        self.last_step_at = datetime.utcnow()
+        self.last_step_at = datetime.now(timezone.utc)
 
     def is_stuck(self) -> bool:
         """Detect if we're spinning — same action+result repeating."""

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Nora</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="portrait">
+      <div id="stage" class="stage"><canvas id="sprite" aria-label="Nora"></canvas></div>
+      <div class="nameplate">
+        <div class="name">Nora</div>
+        <div id="activity" class="activity">connecting…</div>
+      </div>
+    </aside>
+
+    <section class="chat">
+      <div id="banner" class="banner" hidden></div>
+      <main id="log" class="log" aria-live="polite"></main>
+      <form id="composer" class="composer">
+        <textarea id="input" rows="1" placeholder="Talk to Nora…" autocomplete="off"></textarea>
+        <button id="send" type="submit" title="Send (Enter)">Send</button>
+      </form>
+    </section>
+
+    <footer class="statusbar">
+      <span id="conn" class="conn"><i></i><span id="conn-text">offline</span></span>
+      <span class="chips">
+        <span id="chip-brain" class="chip" title="The shared 9B on llama-server">brain ·</span>
+        <span id="chip-gpu" class="chip" title="GPU temperature and load">gpu ·</span>
+        <span id="chip-memory" class="chip" title="Long-term memories">memories ·</span>
+      </span>
+      <span class="buttons">
+        <button id="pin" class="icon" title="Keep on top" hidden>pin</button>
+        <button id="open-settings" class="icon" title="Settings">settings</button>
+      </span>
+    </footer>
+  </div>
+
+  <dialog id="settings">
+    <form method="dialog" class="settings">
+      <h2>Connect to Nora</h2>
+      <label>Server address
+        <input id="set-url" type="url" placeholder="http://100.x.y.z:8790" spellcheck="false">
+      </label>
+      <label>Token
+        <input id="set-token" type="password" placeholder="from `nora token`" spellcheck="false">
+      </label>
+      <label class="check"><input id="set-tools" type="checkbox"> Show tool output expanded</label>
+      <p class="hint">On the Nora machine, <code>nora token</code> prints the address and token.</p>
+      <div class="actions">
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button id="save-settings" value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="sprite.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -5,8 +5,8 @@ import logging
 from typing import Any
 
 from nora.brain.contracts import CodingAnalysis
-from nora.llm.ollama_client import OllamaClient
-from nora.parsers.base import PromptTemplate
+from nora.llm.client import LLMClient
+from nora.llm.prompt import PromptTemplate
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +16,7 @@ class CodingWorker:
 
     def __init__(
         self,
-        client: OllamaClient,
+        client: LLMClient,
         template: PromptTemplate,
         timeout_seconds: float | None = None,
     ):
@@ -43,12 +43,12 @@ class CodingWorker:
         )
 
         response = await self.client.generate(
-            model=self.template.model,
-            prompt=prompt,
+            prompt,
             system=self.template.system,
             temperature=self.template.temperature,
             max_tokens=self.template.max_tokens,
             timeout_seconds=self.timeout_seconds,
+            think=self.template.think,
         )
 
         data = self._extract_json(response.text)

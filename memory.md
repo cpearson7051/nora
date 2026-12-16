@@ -1,284 +1,119 @@
 # Nora's Memory System
 
-Nora's memory is designed to mimic how human memory works: a fast, volatile working space for the current task; a short-term buffer of recent conversation; a long-term store that grows through consolidation; and relationship-specific knowledge about the people she interacts with. A background process periodically promotes important information from short-term to long-term, while unused memories gradually fade.
+Nora's memory loosely follows how people remember things. There's a scratch space for the task at hand and a log of recent conversation. A long-term store grows through consolidation, and she keeps per-person records. During quiet periods a background job promotes what matters from the log into long-term memory, and memories that are never recalled slowly fade.
 
-## Architecture Overview
-
-```
-                    ┌─────────────────────┐
-                    │   Working Memory    │  In-process, per-task
-                    │  (Python dataclass) │  Cleared after each task
-                    └─────────┬───────────┘
-                              │
-                    ┌─────────▼───────────┐
-                    │   Recent Memory     │  Last 25 turns
-                    │     (SQLite)        │  Source-filtered
-                    └─────────┬───────────┘
-                              │ consolidation (background, 2B model)
-                    ┌─────────▼───────────┐
-                    │  Long-Term Memory   │  Facts, preferences, events,
-                    │ (SQLite + ChromaDB) │  insights, style observations
-                    └─────────┬───────────┘
-                              │
-                    ┌─────────▼───────────┐
-                    │ Relationship Memory │  Per-entity facts, sentiment,
-                    │     (SQLite)        │  interaction count
-                    └─────────────────────┘
-
-                    ┌─────────────────────┐
-                    │ Personality Brief   │  Synthesized from memory
-                    │   (text file)       │  Updated during idle time
-                    └─────────────────────┘
-```
-
-All persistent storage uses a single SQLite database (`data/memory.db`) plus a ChromaDB vector store (`data/chroma/`) for semantic search. Working memory is purely in-process.
-
-## Tier 1: Working Memory
-
-**File:** `nora/memory/working.py`
-**Lifetime:** Single task (cleared when the orchestrator finishes processing a message)
-**Storage:** Python dataclass in memory
-
-Working memory holds everything about the current processing task:
-
-- **current_input** — the user's message being processed
-- **parsed_data** — output from the 3 parallel parsers (intent, entity, emotion)
-- **action_results** — results from tool executions in the current brain loop (action type, output, success/fail, which loop iteration)
-- **loop_count** — how many brain iterations have happened for this task
-- **context_notes** — ad-hoc notes added during processing
-- **task_active** — whether a task is currently being processed
-- **started_at** — when the current task began
-
-The orchestrator calls `start_task(user_input)` at the beginning of each user message and `finish_task()` when done. During the brain's multi-turn loop, each tool result is recorded via `add_action_result()` so subsequent brain turns can see what already happened.
-
-`to_context_string()` serializes everything into a text block that gets injected into the brain prompt under `=== CURRENT TASK STATE ===`. This gives the brain awareness of its own processing history within the current task.
-
-## Tier 2: Recent Memory
-
-**File:** `nora/memory/recent.py`
-**Lifetime:** Persistent (SQLite)
-**Storage:** `conversations` table in SQLite
-
-Recent memory is a straightforward conversation log. Every user message and assistant response is stored with:
-
-- **role** — `user` or `assistant`
-- **content** — the message text
-- **source** — where the message came from (`cli`, `terrarium:general`, etc.)
-- **timestamp** — when it was recorded
-
-The coalescer retrieves the last N turns (default 25, configurable via `memory.recent_turns`) and formats them with timestamps for the brain prompt. Conversations are **filtered by source** — when Nora is responding to a CLI message, she only sees CLI history; when responding to a Terrarium message, she only sees that channel's history. This prevents context bleed between platforms.
-
-The formatted output looks like:
+Everything persistent lives in one SQLite database, `data/memory.db`. There's no separate vector database: embeddings, when enabled, are stored in SQLite too.
 
 ```
-[14:32] User: Can you read my config file?
-[14:32] Assistant: Sure, let me take a look at that.
-[14:33] User: Thanks, looks good.
+  Working memory      in-process, per task
+        │
+  Recent memory       SQLite conversation log, per source
+        │  consolidation (background, one model call, after quiet time)
+        ▼
+  Long-term memory    SQLite + FTS5 keyword index (+ optional vectors)
+        │
+  Relationships       SQLite, per person
+  Personality note    data/personality.txt, rebuilt from style/preference/insight memories
 ```
 
-Recent memory serves two purposes:
-1. Gives the brain conversational context (what was just discussed)
-2. Provides the raw material for background consolidation into long-term memory
+## Working memory
 
-## Tier 3: Long-Term Memory
+**File:** `nora/memory/working.py` · **Lifetime:** one task
 
-**File:** `nora/memory/longterm.py`
-**Lifetime:** Persistent (SQLite + ChromaDB)
-**Storage:** `longterm_memories` table in SQLite + `longterm_memories` collection in ChromaDB
+Holds the current input, the route chosen for the optional coding worker, specialist output, notes, and the results of tools run during this task. Tool results reach the model as real tool messages in the conversation. Working memory only adds short notes and specialist analysis to the prompt.
 
-Long-term memory stores extracted knowledge that's been deemed important enough to persist. Each memory has:
+## Recent memory
 
-- **content** — the memory text (a self-contained statement)
-- **memory_type** — one of:
-  - `fact` — something learned about the user or their world ("User works at Acme Corp")
-  - `preference` — a stated or implied preference ("User prefers Python over JavaScript")
-  - `event` — something that happened ("User deployed v2.0 of their app")
-  - `insight` — a pattern or understanding ("User tends to work late at night")
-  - `style` — communication preferences and interaction patterns ("User prefers concise responses", "Conversations are casual and technical")
-- **importance** — 0.0 to 1.0, set during consolidation (default 0.6)
-- **decay_score** — 1.0 initially, decreases over time if the memory isn't accessed
-- **access_count** — incremented each time the memory is retrieved via search
-- **created_at / last_accessed** — timestamps
+**File:** `nora/memory/recent.py` · **Table:** `conversations`
 
-### Dual Storage
+Every user message and Nora reply is stored with role, content, source (`cli`, `terrarium:general`, …) and timestamp. For each new message the coalescer loads the last `memory.recent_turns` turns *from the same source* and the brain receives them as real user/assistant chat turns. That's how the model sees an actual conversation, and it stops one platform's chat from bleeding into another.
 
-Every long-term memory is stored in two places:
+If the prompt would exceed `llm.max_prompt_tokens`, the oldest turns are dropped first (`Conversation.messages()` in `nora/brain/brain.py`).
 
-1. **SQLite** — the authoritative record with all metadata (importance, decay, access count, timestamps)
-2. **ChromaDB** — the vector store for semantic similarity search, indexed by embeddings from `nomic-embed-text`
+## Long-term memory
 
-When a memory is stored, it's written to SQLite first (getting an ID), then embedded and added to ChromaDB with the same ID.
+**File:** `nora/memory/longterm.py` · **Tables:** `longterm_memories`, `longterm_fts`, `memory_vectors`
 
-### Semantic Search
+Each memory is a self-contained statement with:
 
-When the brain needs context, the coalescer queries long-term memory using the user's message expanded with parsed entities and topics. The query flow:
+- **memory_type**: `fact`, `preference`, `event`, `insight` or `style`
+- **importance**: 0.0–1.0 (consolidation uses 0.6)
+- **decay_score**: starts at 1.0, drops hourly, gets a boost each time the memory is recalled
+- **access_count**, **created_at**, **last_accessed**
 
-1. Build expanded query: user input + extracted entities + topic
-2. Embed the query via `nomic-embed-text`
-3. Search ChromaDB for the top K most similar memories (default 15, configurable via `memory.longterm_top_k`)
-4. For each matched memory, "touch" it in SQLite (increment access count, refresh last_accessed, boost decay_score by 0.1)
-5. Format results with type labels and relevance scores
+### Search
 
-The formatted output in the brain prompt:
+The query is the new message plus the previous user message, so short follow-ups still find their topic. Only memories that pass a relevance check are added to the prompt, at most `memory.longterm_top_k` (default 6). They appear under "Things you remember (use only if they relate to what's being discussed)". Testing showed a 9B model will work any memory it's shown into the reply, so irrelevant memories are worse than none.
 
-```
-- [fact] User's name is Chris (relevance: 92%)
-- [preference] User prefers local models over cloud APIs (relevance: 78%)
-- [style] Conversations are casual and technical (relevance: 71%)
-```
+There are two modes:
 
-### Relevance Ranking
+- **Keywords (default, no extra model).** Topic words are pulled from the query (stopwords dropped) and matched with SQLite FTS5 (BM25, Porter stemming). A long message must share at least two topic words with a memory to count; a short one needs one.
+- **Embeddings (optional).** Set `llm.embed_url` to an OpenAI-compatible `/v1/embeddings` server, e.g. llama-server running `nomic-embed-text-v1.5`. The query and memories are embedded with nomic's `search_query:` / `search_document:` prefixes, and anything with cosine similarity at or above `memory.min_similarity` counts as relevant. Vectors are L2-normalized float32 blobs in `memory_vectors`, tagged with `llm.embed_model`, and searched by brute force, which is plenty for a personal store. Memories written while embeddings were off are embedded in the background. If the server stops answering, search falls back to keywords.
 
-Effective relevance is `importance * decay_score`. High-importance memories that are frequently accessed stay prominent. Memories that are never retrieved gradually fade as their decay score drops, making room for more relevant information.
+Each recalled memory is "touched": its access count goes up and its decay score gets +0.1.
 
-### Deduplication
+### Decay
 
-The coalescer removes memory lines whose content already appears verbatim in the recent conversation history, avoiding redundant context in the brain prompt.
+Once an hour every memory's `decay_score` drops by 0.005, so one that's never recalled fades from 1.0 to 0 in about 8 days. `importance × decay_score` orders the lists used for personality synthesis.
 
-## Tier 4: Relationship Memory
+## Relationships
 
-**File:** `nora/memory/relationship.py`
-**Lifetime:** Persistent (SQLite)
-**Storage:** `relationships` table in SQLite
+**File:** `nora/memory/relationship.py` · **Table:** `relationships`
 
-Relationship memory tracks per-entity information:
+One record per person (the owner on the CLI is `user`; Terrarium uses the author name): interaction count, sentiment, and a list of facts. Each incoming message increments the count. Brand-new people get no relationship section.
 
-- **entity** — the name or identifier (e.g., "user", "Chris", a Terrarium username)
-- **relation_type** — `user`, `person`, `system`, etc.
-- **facts** — JSON array of known facts about this entity
-- **sentiment** — -1.0 to 1.0, tracking overall relationship quality
-- **interaction_count** — how many times Nora has interacted with this entity
-- **created_at / last_interaction** — timestamps
-
-Facts are distinct from long-term memories — they're entity-specific observations stored as a simple list. A relationship record is auto-created on first interaction.
-
-The formatted output in the brain prompt:
-
-```
-Interactions: 47 | Sentiment: positive (+0.6) | Known: works with Python; prefers concise answers; name is Chris
-```
-
-For new users with no history, the relationship section is omitted entirely to avoid noise.
-
-## Background Consolidation
+## Consolidation
 
 **File:** `nora/memory/consolidation.py`
-**Runs:** During idle time (when no user messages and no active goals)
 
-The `MemoryConsolidator` is the process that promotes information from recent conversation into long-term memory. It runs a 2B model (qwen3.5:2b) to review recent conversation turns and extract anything worth remembering.
+Runs once Nora has been idle for `background.consolidate_after_idle_seconds` (default 300) and at least two new turns exist:
 
-### How It Works
+1. Reads turns after the stored watermark (`meta.consolidated_through_id`, so restarts don't redo work), up to 40 at a time.
+2. One call to the chat model (thinking off) asks for up to 8 lines of `TYPE: memory`. It's told to name people instead of saying "the user" and to turn "tomorrow" into a real date.
+3. Drops lines with unknown types or under 10 characters.
+4. **Verification** (`background.verify_memories`, on by default): a second call shows the model the transcript and the numbered candidates. It marks each one SUPPORTED or UNSUPPORTED, and only SUPPORTED candidates are kept. A candidate with no verdict is dropped too, since a wrong memory keeps resurfacing in later prompts while a missed one costs little. This catches guesses (a dog's breed nobody mentioned), things only Nora said or asked, and details from the extraction prompt's own examples. On a hand-made test set of 11 candidates × 3 runs, Qwen3.5-9B got all 33 verdicts right.
+5. Skips duplicates. With embeddings, that's cosine similarity ≥ 0.92. With keywords, it's ≥ 60% topic-word overlap with an existing memory.
+6. Stores the rest and advances the watermark.
 
-1. **Watermark tracking** — maintains `_last_consolidated_id` to only process new conversation turns since the last consolidation run
-2. **Minimum threshold** — needs at least 2 new turns to bother running
-3. **LLM extraction** — sends the new turns to a 2B model with a prompt asking it to extract memories in `TYPE: content` format
-4. **Type filtering** — only accepts the five valid types (fact, preference, event, insight, style)
-5. **Quality gate** — rejects memories shorter than 10 characters
-6. **Duplicate detection** — searches existing long-term memory for each candidate; if a similar memory exists (cosine distance < 0.15), it's skipped
-7. **Storage** — accepted memories are added to long-term memory with importance 0.6
+## Personality note
 
-The consolidation prompt specifically asks the model to pay attention to communication style, not just content — this feeds the personality synthesis system.
+**File:** `nora/memory/personality.py` · **Output:** `data/personality.txt`
 
-### Memory Decay
+Once there are at least 3 style/preference/insight memories, and then whenever 5 more have accumulated (`background.personality_min_new_memories`), one model call rewrites a 2–4 sentence first-person note about how Nora comes across. It's given the current note and asked to update it rather than start over. The note appears in the brain prompt under "How you've come across so far".
 
-Also run during idle time, `apply_decay()` reduces every long-term memory's decay_score by 0.005 per cycle. Memories that are frequently retrieved get their decay_score boosted (by 0.1 per access), so active memories stay relevant while forgotten ones gradually fade toward 0.
+Nora's baseline character lives in `prompts/brain.yaml`. The note adapts that character to her actual conversations; it doesn't replace it.
 
-The effective relevance of a memory is `importance * decay_score`. A memory with importance 0.6 and decay_score 0.3 has effective relevance 0.18 — it'll rank below a memory with importance 0.5 and decay_score 1.0 (effective 0.5).
+## Model calls at a glance
 
-## Personality Synthesis
+| What | Calls |
+|---|---|
+| Chat message | 1 |
+| Message with tools | 1 + 1 per round of tool results |
+| Goal step | 1 |
+| Consolidation | 2 per quiet period with new turns (extract + verify; 1 if nothing was extracted) |
+| Personality note | 1 per 5 new observations |
+| Embeddings | only with an embeddings server: 1 per search, 1 per new memory |
 
-**File:** `nora/memory/personality.py`
-**Runs:** During idle time, periodically
-**Output:** `data/personality.txt`
+## Storage
 
-The personality synthesizer reads accumulated style, preference, and insight memories and generates a short self-description (2-4 sentences, first person). This brief is injected into the brain prompt under `=== WHO YOU ARE ===`.
+| Path | Contents |
+|---|---|
+| `data/memory.db` | conversations, long-term memories + FTS index + vectors, relationships, meta |
+| `data/personality.txt` | current personality note |
+| `data/nora.log` | application log |
 
-### How It Works
+## Configuration
 
-1. Gathers all `style`, `preference`, and `insight` memories from long-term storage (up to 70 total)
-2. Requires at least 3 memories to synthesize anything meaningful
-3. Only re-synthesizes when new memories have been added or enough interactions have passed (default: every 10 interactions)
-4. Sends the memories to a 2B model asking it to write Nora's personality brief
-5. Saves the result to `data/personality.txt`
-
-This is how Nora's personality emerges organically from her interactions rather than being hardcoded. The brief might say something like:
-
-> I tend toward concise, technical responses with Chris. Our conversations are casual — he prefers getting straight to the point without heavy formatting. I've learned to offer code and shell commands proactively when he's working on a project.
-
-The brain sees this and adapts its communication style accordingly. As more interactions happen and more style observations accumulate, the personality brief evolves.
-
-## Embeddings
-
-**File:** `nora/memory/embeddings.py`
-**Model:** `nomic-embed-text` via Ollama
-
-The embedding service wraps Ollama's `/api/embed` endpoint with an in-memory LRU cache (200 entries, keyed by MD5 hash of input text). Supports both single and batch embedding.
-
-Embeddings are used for:
-- Indexing long-term memories in ChromaDB
-- Querying ChromaDB for semantically similar memories
-
-## Context Budget
-
-**File:** `nora/brainstem/context_budget.py`
-
-Before the assembled context reaches the brain, it passes through a token budget allocator. This ensures the total context doesn't exceed the model's effective window (`memory.max_context_tokens`, default 16384). Sections are allocated proportionally with priority: recent context and parsed data get the most space, then memories and personality, with working context and relationship info getting smaller allocations.
-
-## Data Flow Summary
-
-```
-User sends message
-    │
-    ▼
-Recent Memory ← stores user message with source tag
-    │
-    ▼
-Parsers extract intent, entities, emotion
-    │
-    ▼
-Coalescer gathers:
-    ├── Recent turns (filtered by source)
-    ├── Long-term memories (semantic search, expanded query)
-    ├── Relationship data (for this entity)
-    ├── Working memory (current task state)
-    └── Personality brief (from file)
-    │
-    ▼
-Context budget trims to fit
-    │
-    ▼
-Brain generates response + tool calls
-    │
-    ▼
-Recent Memory ← stores assistant response with source tag
-    │
-    ▼
-... (idle time) ...
-    │
-    ▼
-Consolidator reviews new turns → extracts memories → Long-Term Memory
-Decay reduces unused memory scores
-Personality synthesizer regenerates brief if needed
-```
-
-## Storage Files
-
-| File | Purpose |
-|------|---------|
-| `data/memory.db` | SQLite database — conversations, long-term memories, relationships |
-| `data/chroma/` | ChromaDB vector store — embeddings for semantic search |
-| `data/personality.txt` | Current personality brief (plain text, regenerated periodically) |
-| `data/nora.log` | Application logs |
-
-## Configuration Reference
-
-In `config.yaml` under `memory:`:
-
-| Key | Default | Description |
-|-----|---------|-------------|
-| `recent_turns` | 25 | How many recent conversation turns to include in context |
-| `longterm_top_k` | 15 | How many long-term memories to retrieve per query |
-| `embedding_model` | nomic-embed-text | Ollama model for generating embeddings |
-| `db_path` | data/memory.db | Path to SQLite database |
-| `chroma_path` | data/chroma | Path to ChromaDB storage |
-| `max_context_tokens` | 16384 | Token budget for assembled context |
+| Key | Default | Meaning |
+|---|---|---|
+| `memory.recent_turns` | 25 | prior turns sent as chat history |
+| `memory.longterm_top_k` | 6 | most memories per prompt |
+| `memory.min_similarity` | 0.55 | embeddings-mode relevance cutoff |
+| `memory.db_path` | data/memory.db | database file |
+| `llm.embed_url` | "" | embeddings server; blank means keyword search |
+| `llm.embed_model` | nomic-embed-text-v1.5 | tag stored with vectors |
+| `llm.max_prompt_tokens` | 6000 | prompt budget before trimming |
+| `background.consolidate_after_idle_seconds` | 300 | quiet time before consolidation |
+| `background.verify_memories` | true | check each extracted memory against the transcript |
+| `background.personality_min_new_memories` | 5 | new observations before re-synthesis |
+| `background.decay_interval_seconds` | 3600 | decay cadence |

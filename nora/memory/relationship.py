@@ -19,6 +19,11 @@ class RelationshipMemory:
         rel["facts"] = json.loads(rel["facts"]) if isinstance(rel["facts"], str) else rel["facts"]
         return rel
 
+    async def record_interaction(self, entity: str):
+        """Count one more message from this entity (creates the record if new)."""
+        await self.get_or_create(entity)
+        await self.store.update_relationship(entity)
+
     async def add_fact(self, entity: str, fact: str):
         rel = await self.get_or_create(entity)
         facts = rel["facts"]

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any
 
 from nora.perception.base import PerceptionEvent
@@ -40,7 +40,7 @@ class TaskQueue:
         """Add a user message at highest priority."""
         task = Task(
             priority=Task.PRIORITY_USER,
-            created_at=datetime.utcnow().timestamp(),
+            created_at=time.monotonic(),
             type="user_message",
             event=event,
         )
@@ -51,7 +51,7 @@ class TaskQueue:
         """Add an autonomous goal step at medium priority."""
         task = Task(
             priority=Task.PRIORITY_AUTONOMOUS,
-            created_at=datetime.utcnow().timestamp(),
+            created_at=time.monotonic(),
             type="autonomous_step",
             goal_id=goal_id,
         )
@@ -62,7 +62,7 @@ class TaskQueue:
         """Add an idle task run at lowest priority."""
         task = Task(
             priority=Task.PRIORITY_IDLE,
-            created_at=datetime.utcnow().timestamp(),
+            created_at=time.monotonic(),
             type="idle",
         )
         await self._queue.put(task)

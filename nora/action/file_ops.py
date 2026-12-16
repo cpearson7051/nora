@@ -20,7 +20,7 @@ class WriteFileAction(ActionHandler):
             return ActionResult(action_type="write_file", success=False, output="No path provided")
 
         try:
-            p = Path(path)
+            p = Path(path).expanduser()
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(content, encoding="utf-8")
             logger.info("Wrote %d chars to %s", len(content), path)
@@ -43,7 +43,7 @@ class ReadFileAction(ActionHandler):
             return ActionResult(action_type="read_file", success=False, output="No path provided")
 
         try:
-            p = Path(path)
+            p = Path(path).expanduser()
             if not p.exists():
                 return ActionResult(action_type="read_file", success=False, output=f"File not found: {path}")
 
@@ -67,7 +67,7 @@ class ListDirectoryAction(ActionHandler):
 
     async def execute(self, path: str = ".", **kwargs) -> ActionResult:
         try:
-            p = Path(path)
+            p = Path(path).expanduser()
             if not p.is_dir():
                 return ActionResult(action_type="list_directory", success=False, output=f"Not a directory: {path}")
 

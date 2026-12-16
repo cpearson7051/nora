@@ -1,477 +1,339 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
+import time
 
-from nora.perception.base import PerceptionEvent
-from nora.parsers.base import Parser
+from nora.perception.base import PerceptionEvent, is_owner_source
+from nora.events import EventBus
 from nora.brain.router import TaskRouter
 from nora.brain.workers.coding import CodingWorker
 from nora.coalescer.coalescer import Coalescer
-from nora.brain.brain import Brain, BrainAction
+from nora.brain.brain import Brain, BrainAction, Conversation
 from nora.action.base import ActionHandler
 from nora.action.safety import SafetyGate
 from nora.action.output_router import OutputRouter
 from nora.memory.working import WorkingMemory
 from nora.memory.recent import RecentMemory
-from nora.memory.longterm import LongTermMemory
 from nora.memory.relationship import RelationshipMemory
 from nora.brainstem.budget import BudgetManager
-from nora.brainstem.context_budget import ContextBudget
-from nora.brainstem.scheduler import BackgroundScheduler
 from nora.brainstem.goals import GoalTracker
 from nora import ui
 
 logger = logging.getLogger(__name__)
 
-# Pattern that detects when the model *intended* to use a tool but just narrated instead.
-# Only matches phrases where the model is clearly describing an action it plans to take.
+# Detects a reply that announced a file/system action but didn't call a tool
+# ("Let me check the prompts folder."). It needs both an action phrase and a
+# file-ish object in the same sentence, so chat like "I'll see you tomorrow"
+# or "I'll check in later" doesn't trigger it.
 _TOOL_INTENT_RE = re.compile(
-    r"let me (?:check|look|explore|list|read|open|see|find|show|get|run|search)"
-    r"|i'?ll (?:check|look|explore|list|read|open|see|find|show|get|run|search)"
-    r"|let me (?:take a look|pull up|grab|fetch|browse)"
-    r"|i'?ll (?:take a look|pull up|grab|fetch|browse)",
+    r"\b(?:let me|i'?ll|i will)\s+(?:check|look (?:at|in|through|into)|list|read|open|run|search|grep|cat)\b"
+    r"[^.!?\n]{0,60}?"
+    r"(?:\b(?:files?|folders?|director(?:y|ies)|dir|repo(?:sitory)?|logs?|config|command|path|contents)\b"
+    r"|\S+/\S*"
+    r"|\b[\w-]+\.(?:py|ya?ml|json|md|txt|toml|log|sh|cfg|ini|conf)\b)",
     re.IGNORECASE,
 )
 
 TOOL_NUDGE = (
-    "You said you would use a tool but didn't call one. "
-    "Output a tool call NOW using this exact format:\n"
-    '<tool_call>{"name": "list_directory", "arguments": {"path": "."}}</tool_call>\n'
-    "Replace the name and arguments as needed. Do it now, no more talking."
+    "(system) You said you'd do that but didn't call a tool. "
+    "Call the tool now instead of describing it."
 )
 
 
 class Orchestrator:
-    """Main pipeline orchestrator — the brainstem of Nora."""
+    """Main pipeline: context → brain (one call per step) → actions → loop."""
 
     def __init__(
         self,
-        parsers: list[Parser],
         coalescer: Coalescer,
         brain: Brain,
         action_handlers: dict[str, ActionHandler],
         safety: SafetyGate,
         working_memory: WorkingMemory,
         recent_memory: RecentMemory,
-        longterm_memory: LongTermMemory,
         relationship_memory: RelationshipMemory,
         budget: BudgetManager,
-        scheduler: BackgroundScheduler,
-        max_context_tokens: int = 6000,
         output_router: OutputRouter | None = None,
         task_router: TaskRouter | None = None,
         coding_worker: CodingWorker | None = None,
+        events: EventBus | None = None,
     ):
-        self.parsers = parsers
         self.coalescer = coalescer
         self.brain = brain
         self.action_handlers = action_handlers
         self.safety = safety
         self.working = working_memory
         self.recent = recent_memory
-        self.longterm = longterm_memory
         self.relationships = relationship_memory
         self.budget = budget
-        self.context_budget = ContextBudget(max_context_tokens=max_context_tokens)
-        self.scheduler = scheduler
         self.goals = GoalTracker()
         self.router = output_router or OutputRouter()
         self.task_router = task_router or TaskRouter()
         self.coding_worker = coding_worker
-        self._current_event: PerceptionEvent | None = None
+        self.events = events
+        self._source = "cli"
+        self.last_activity = time.monotonic()
+        self._model_calls = 0
+        self._first_token_at: float | None = None
+
+    def _emit(self, type: str, **data):
+        if self.events:
+            self.events.emit(type, **data)
+
+    def idle_seconds(self) -> float:
+        return time.monotonic() - self.last_activity
 
     async def process_user(self, event: PerceptionEvent):
-        """Process a user message through the full pipeline."""
+        """Handle one incoming message: usually a single brain call."""
         logger.info("Processing event from %s: %s", event.source, event.content[:80])
-        self._current_event = event
+        started_at = self.last_activity = time.monotonic()
+        self._source = event.source
+        self._model_calls = 0
+        self._first_token_at = None
+        self._emit("user", source=event.source, text=event.content)
+        self._emit("state", state="thinking", source=event.source, detail="")
 
-        # Save user input to recent memory
-        await self.recent.add("user", event.content, event.source)
+        entity = event.metadata.get("author_name", "user") if event.metadata else "user"
+        if entity == "user" and not is_owner_source(event.source):
+            entity = event.source  # fallback: use source as entity
 
-        # Initialize working memory for this task
         self.working.start_task(event.content)
         self.budget.start()
 
         try:
-            # Step 1: Run parsers in parallel
-            parsed_data = await self._run_parsers(event)
-            self.working.parsed_data = parsed_data
-            route = self.task_router.route(event, parsed_data)
-            self.working.set_route(route.kind, route.reason)
-
-            # Determine entity for relationship tracking
-            entity = event.metadata.get("author_name", "user") if event.metadata else "user"
-            if entity == "user" and event.source != "cli":
-                entity = event.source  # fallback: use source as entity
-
-            # Step 2: Build initial context (filtered by source)
-            context = await self.coalescer.coalesce(
+            sections, history = await self.coalescer.gather(
                 user_input=event.content,
-                parsed_data=parsed_data,
                 working=self.working,
                 entity=entity,
                 source=event.source,
-            )
-
-            if route.use_coding_worker:
-                if self.coding_worker:
-                    coding_analysis = await self.coding_worker.analyze(
-                        user_input=event.content,
-                        parsed_data=context.get("parsed_data", ""),
-                        recent_context=context.get("recent_context", ""),
-                        memory_context=context.get("memory_context", ""),
-                        relationship_context=context.get("relationship_context", ""),
-                        working_context=context.get("working_context", ""),
-                    )
-                    self.working.set_specialist_context("coding", coding_analysis.to_context_string())
-                    self.working.context_notes.append(
-                        f"Coding brain: {coding_analysis.summary or route.reason}"
-                    )
-                    context = await self.coalescer.coalesce(
-                        user_input=event.content,
-                        parsed_data=parsed_data,
-                        working=self.working,
-                        entity=entity,
-                        source=event.source,
-                    )
-                else:
-                    self.working.context_notes.append(
-                        "Coding task detected, but coding brain is disabled."
-                    )
-                    context = await self.coalescer.coalesce(
-                        user_input=event.content,
-                        parsed_data=parsed_data,
-                        working=self.working,
-                        entity=entity,
-                        source=event.source,
-                    )
-
-            if route.use_vision_worker:
-                self.working.context_notes.append(
-                    "Vision task detected, but vision input support is not wired into this runtime yet."
-                )
-                context = await self.coalescer.coalesce(
-                    user_input=event.content,
-                    parsed_data=parsed_data,
-                    working=self.working,
-                    entity=entity,
-                    source=event.source,
-                )
-
-            context = self.context_budget.allocate(context)
-
-            # Build the initial message list for the brain
-            messages = self.brain.build_messages(
-                user_input=event.content,
-                briefing=context.get("parsed_data", ""),
-                recent_context=context.get("recent_context", ""),
-                memory_context=context.get("memory_context", ""),
-                relationship_context=context.get("relationship_context", ""),
-                working_context=context.get("working_context", ""),
-                specialist_context=context.get("specialist_context", ""),
-                personality_context=context.get("personality_context", ""),
                 goal_context=self.goals.get_active_context(),
             )
+            await self.recent.add("user", event.content, event.source)
+            await self.relationships.record_interaction(entity)
+            memories = [
+                line[2:] for line in sections.get("memory_context", "").splitlines() if line.startswith("- ")
+            ]
+            self._emit("memories", source=event.source, items=memories)
 
-            # Step 3: Brain → Action loop with proper multi-turn history
-            first_turn = True
-            while self.budget.tick():
-                # Stream the brain's response
-                ui.nora_prefix()
-                streamed_text = []
+            if self.coding_worker:
+                sections["specialist_context"] = await self._maybe_run_coding_worker(event, history)
 
-                async def on_token(token: str):
-                    streamed_text.append(token)
-                    ui.write_token(token)
-
-                if first_turn:
-                    actions = await self.brain.think_stream(
-                        on_token=on_token,
-                        user_input=event.content,
-                        briefing=context.get("parsed_data", ""),
-                        recent_context=context.get("recent_context", ""),
-                        memory_context=context.get("memory_context", ""),
-                        relationship_context=context.get("relationship_context", ""),
-                        working_context=context.get("working_context", ""),
-                        specialist_context=context.get("specialist_context", ""),
-                        personality_context=context.get("personality_context", ""),
-                        goal_context=self.goals.get_active_context(),
-                    )
-                    first_turn = False
-                else:
-                    # Subsequent turns: use accumulated message history
-                    actions = await self.brain.continue_stream(messages, on_token)
-
-                # Finish the streamed line
-                if streamed_text:
-                    ui.newline()
-
-                # Get the raw response for building message history
-                response = self.brain.client.last_stream_result
-
-                # Debug: log what the brain produced
-                if response:
-                    logger.info(
-                        "Brain result: text=%d chars, thinking=%d chars, "
-                        "tool_calls=%d, actions=%s",
-                        len(response.text or ""),
-                        len(response.thinking or ""),
-                        len(response.tool_calls),
-                        [a.action for a in actions],
-                    )
-
-                # Execute actions and collect tool results
-                tool_results, needs_loop = await self._execute_actions(actions)
-
-                # Check if the brain narrated tool intent but didn't call any tools
-                nudge_needed = False
-                if (
-                    not needs_loop
-                    and response
-                    and response.text
-                    and not response.tool_calls
-                    and _TOOL_INTENT_RE.search(response.text)
-                ):
-                    logger.info("Brain narrated tool intent without calling tools — nudging")
-                    nudge_needed = True
-
-                if not needs_loop and not nudge_needed:
-                    break
-
-                # Build proper multi-turn messages for the next iteration.
-                # Append: assistant message (text + tool_calls) → tool result messages.
-                # This way the model knows what it already said and what tools returned.
-                if response:
-                    assistant_msg: dict = {"role": "assistant", "content": response.text or ""}
-                    # Include thinking for models that use it (Qwen3.5 etc.)
-                    if response.thinking:
-                        assistant_msg["thinking"] = response.thinking
-                    if response.tool_calls:
-                        assistant_msg["tool_calls"] = [
-                            {"function": {"name": tc.name, "arguments": tc.arguments}}
-                            for tc in response.tool_calls
-                        ]
-                    messages.append(assistant_msg)
-
-                    for tool_name, output, success in tool_results:
-                        messages.append({
-                            "role": "tool",
-                            "content": output if success else f"Error: {output}",
-                        })
-
-                # If nudging, append a system-like nudge as a user message
-                if nudge_needed:
-                    messages.append({"role": "user", "content": TOOL_NUDGE})
-
-                self.working.increment_loop()
+            convo = self.brain.start(sections, history, event.content)
+            await self._run_loop(convo, ui.nora_prefix)
 
         except Exception as e:
             logger.error("Pipeline error: %s", e, exc_info=True)
             ui.error(f"Error: {e}")
+            self._emit("error", source=event.source, message=str(e))
         finally:
             self.working.finish_task()
+            self.last_activity = time.monotonic()
+            wait = (self._first_token_at - started_at) if self._first_token_at else None
+            self._emit(
+                "done", source=event.source, model_calls=self._model_calls,
+                wait_ms=round(wait * 1000) if wait is not None else None,
+                total_ms=round((self.last_activity - started_at) * 1000),
+            )
+            self._emit("state", state="idle", source=event.source, detail="")
+
+    async def _maybe_run_coding_worker(self, event: PerceptionEvent, history: list[dict]) -> str:
+        """Optional second model call for technical requests (brains.enable_coding_brain)."""
+        route = self.task_router.route(event, {})
+        self.working.set_route(route.kind, route.reason)
+        if not route.use_coding_worker:
+            return ""
+        recent = "\n".join(f"{t['role']}: {t['content']}" for t in history[-6:])
+        analysis = await self.coding_worker.analyze(user_input=event.content, recent_context=recent)
+        self.working.set_specialist_context("coding", analysis.to_context_string())
+        return self.working.specialist_context_string()
+
+    async def _run_loop(self, convo: Conversation, prefix) -> None:
+        """Brain → actions, repeated while tools ran and need a follow-up reply."""
+        nudged = False
+        while self.budget.tick():
+            actions, response = await self._stream(convo, prefix)
+
+            needs_loop = await self._execute_actions(actions, convo)
+
+            nudge = (
+                not needs_loop
+                and not nudged
+                and response is not None
+                and response.text
+                and not response.tool_calls
+                and _TOOL_INTENT_RE.search(response.text)
+            )
+            if nudge:
+                logger.info("Reply announced a tool action without calling one; nudging once")
+                convo.add_user(TOOL_NUDGE)
+                nudged = True
+            elif not needs_loop:
+                break
+
+            self.working.increment_loop()
+
+    async def _stream(self, convo: Conversation, prefix):
+        """One brain call, streamed to the terminal and to event listeners."""
+        started = False
+        source = self._source
+        self._model_calls += 1
+
+        async def on_token(token: str):
+            nonlocal started
+            if not started:
+                prefix()
+                started = True
+                if self._first_token_at is None:
+                    self._first_token_at = time.monotonic()
+                self._emit("state", state="talking", source=source, detail="")
+            ui.write_token(token)
+            self._emit("token", source=source, text=token)
+
+        actions, response = await self.brain.stream(convo, on_token)
+        if started:
+            ui.newline()
+        return actions, response
 
     async def process_goal_step(self, goal_id: str):
-        """Take a single autonomous step toward a goal.
-
-        This runs one brain turn, executes any tools, records the step,
-        and returns. The queue will schedule the next step.
-        """
+        """Take a single autonomous step toward a goal (one brain call)."""
         goal = self.goals.get_goal(goal_id)
         if not goal or goal.status != "active":
             return
 
         logger.info("Goal step %s [%d/%d]: %s", goal.id, len(goal.steps) + 1, goal.max_steps, goal.description[:60])
-
-        # Build context for this goal step
-        context = await self.coalescer.coalesce(
-            user_input=f"[Autonomous goal] {goal.description}",
-            parsed_data={},
-            working=self.working,
-        )
-        context = self.context_budget.allocate(context)
-
-        # Build messages with goal context
-        messages = self.brain.build_messages(
-            user_input=f"Continue working on your goal: {goal.description}",
-            briefing=context.get("parsed_data", ""),
-            recent_context=context.get("recent_context", ""),
-            memory_context=context.get("memory_context", ""),
-            relationship_context=context.get("relationship_context", ""),
-            working_context=context.get("working_context", ""),
-            specialist_context=context.get("specialist_context", ""),
-            personality_context=context.get("personality_context", ""),
-            goal_context=goal.to_context_string(),
-        )
+        self._source = "cli"
+        self._model_calls = 0
+        self._first_token_at = None
+        owner = self.coalescer.owner
 
         try:
-            # One brain turn — stream output
-            ui.nora_goal_prefix()
-            streamed_text = []
+            sections, history = await self.coalescer.gather(
+                user_input=goal.description,
+                working=self.working,
+                entity="user",
+                source="cli",
+                goal_context=goal.to_context_string(),
+            )
+            convo = self.brain.start(
+                sections,
+                history,
+                f"(Autonomous goal step, not a message from {owner}.) Continue the active goal: "
+                "do the next unchecked checklist item with a tool call, and check items off as they're done.",
+            )
 
-            async def on_token(token: str):
-                streamed_text.append(token)
-                ui.write_token(token)
+            self._emit("state", state="thinking", source="goal", detail=goal.description[:80])
+            actions, _ = await self._stream(convo, ui.nora_goal_prefix)
 
-            actions = await self.brain.continue_stream(messages, on_token)
-
-            if streamed_text:
-                ui.newline()
-
-            # Execute actions
-            tool_results, _ = await self._execute_actions(actions)
-
-            # Record the step
+            results = await self._execute_actions(actions, convo, collect=True)
             for action in actions:
                 if action.action.startswith("_"):
                     continue
-                result_summary = ""
-                for name, output, success in tool_results:
-                    if name == action.action:
-                        result_summary = output[:200]
-                        break
-                goal.record_step(action.action, result_summary or action.content[:200])
+                summary = results.get(action.call_id, action.content[:200])
+                goal.record_step(action.action, summary[:200])
 
-            # Check for stall
             if goal.is_stuck():
                 ui.goal_paused(goal.stuck_reason)
 
         except Exception as e:
             logger.error("Goal step error: %s", e, exc_info=True)
             goal.pause(f"Error: {e}")
+            self._emit("error", source="goal", message=str(e))
+        finally:
+            self._emit("state", state="idle", source="goal", detail="")
 
-    async def _run_parsers(self, event: PerceptionEvent) -> dict[str, dict[str, str]]:
-        """Run all parsers in parallel and collect results."""
+    async def _execute_actions(self, actions: list[BrainAction], convo: Conversation, collect: bool = False):
+        """Execute brain actions, adding a tool result to convo for every tool call.
 
-        async def run_one(parser: Parser) -> tuple[str, dict[str, str]]:
-            try:
-                result = await parser.parse(event.content, event.source)
-                return parser.name, result
-            except Exception as e:
-                logger.error("Parser %s failed: %s", parser.name, e)
-                return parser.name, {"error": str(e)}
-
-        tasks = [run_one(p) for p in self.parsers]
-        results = await asyncio.gather(*tasks)
-
-        return dict(results)
-
-    async def _execute_actions(
-        self, actions: list[BrainAction],
-    ) -> tuple[list[tuple[str, str, bool]], bool]:
-        """Execute brain actions.
-
-        Returns:
-            (tool_results, needs_loop) where tool_results is a list of
-            (tool_name, output, success) for building multi-turn messages.
+        Returns needs_loop (whether the brain should be called again to follow up),
+        or with collect=True a {call_id: output} dict.
         """
-        tool_executed = False
-        tool_results: list[tuple[str, str, bool]] = []
+        needs_loop = False
+        outputs: dict[str, str] = {}
+
+        def result(action: BrainAction, output: str, loop: bool):
+            nonlocal needs_loop
+            convo.add_tool_result(action.call_id, output)
+            outputs[action.call_id] = output
+            needs_loop = needs_loop or loop
 
         for action in actions:
-            # Handle streamed text — already displayed on console, route externally
             if action.action == "_streamed_respond":
-                source = self._current_event.source if self._current_event else "cli"
-                await self.recent.add("assistant", action.content, source)
-                # Send to external platform if this event came from one
-                await self.router.send(source, action.content)
+                # Already shown on the console; store it and send it to external platforms.
+                await self.recent.add("assistant", action.content, self._source)
+                await self.router.send(self._source, action.content)
+                self._emit("reply", source=self._source, text=action.content)
                 continue
 
-            # Handle goal management (not a regular action handler)
             if action.action == "set_goal":
-                description = action.content
-                max_steps = action.raw_args.get("max_steps", 50)
-                checklist = action.raw_args.get("checklist", [])
-                goal = self.goals.create_goal(description, max_steps, checklist=checklist)
-                output = f"Goal set: {goal.description} (id={goal.id})"
-                if checklist:
-                    output += f"\nChecklist: {len(checklist)} items"
+                checklist = action.raw_args.get("checklist", []) or []
+                goal = self.goals.create_goal(
+                    action.content, action.raw_args.get("max_steps", 50), checklist=checklist,
+                )
                 ui.goal_created(goal.description)
                 for i, item in enumerate(checklist):
                     ui.checklist_pending(i, item)
-                tool_results.append((action.action, output, True))
+                result(action, f"Goal set: {goal.description} (id={goal.id}, {len(checklist)} checklist items)", False)
                 continue
 
-            if action.action == "check_item":
+            if action.action in ("check_item", "complete_goal"):
                 goal = self.goals.active_goal
                 if not goal:
-                    tool_results.append((action.action, "No active goal", False))
+                    logger.info("Ignored %s: no active goal", action.action)
+                    result(action, "No active goal.", False)
+                    continue
+                if action.action == "complete_goal":
+                    self.goals.complete_active_goal()
+                    ui.goal_completed(action.content or "Goal completed.")
+                    result(action, action.content or "Goal completed.", False)
                     continue
                 index = action.raw_args.get("index", 0)
-                skip = action.raw_args.get("skip", False)
-                if skip:
+                label = goal.checklist[index].label if isinstance(index, int) and 0 <= index < len(goal.checklist) else "?"
+                if action.raw_args.get("skip", False):
                     goal.skip_item(index)
-                    label = goal.checklist[index].label if index < len(goal.checklist) else "?"
-                    output = f"Skipped item {index}: {label}"
                     ui.checklist_skipped(index, label)
+                    verb = "Skipped"
                 else:
                     goal.check_item(index)
-                    label = goal.checklist[index].label if index < len(goal.checklist) else "?"
-                    output = f"Checked item {index}: {label}"
                     ui.checklist_done(index, label)
-                output += f" ({goal.checklist_progress()})"
-                tool_results.append((action.action, output, True))
-                continue
-
-            if action.action == "complete_goal":
-                self.goals.complete_active_goal()
-                summary = action.content or "Goal completed."
-                ui.goal_completed(summary)
-                tool_results.append((action.action, summary, True))
+                    verb = "Checked"
+                result(action, f"{verb} item {index}: {label} ({goal.checklist_progress()})", False)
                 continue
 
             handler = self.action_handlers.get(action.action)
             if not handler:
-                logger.warning("Unknown action type: %s", action.action)
+                logger.warning("Unknown tool: %s", action.action)
+                result(action, f"Error: there is no tool called {action.action}.", True)
                 continue
 
-            # Safety check
             description = self._describe_action(action)
-            if not await self.safety.check(action.action, description):
+            if not await self.safety.check(action.action, description, source=self._source):
                 self.working.add_action_result(action.action, "Denied by user", success=False)
-                tool_results.append((action.action, "Denied by user", False))
+                self._emit("tool", source=self._source, name=action.action, description=description,
+                           success=False, denied=True, output="")
+                result(action, "The user denied this action.", True)
                 continue
 
-            # Execute
-            result = await handler.execute(
-                content=action.content,
-                path=action.path,
-                command=action.command,
-            )
+            self._emit("state", state="tool", source=self._source, detail=description)
+            outcome = await handler.execute(content=action.content, path=action.path, command=action.command)
+            if outcome.output:
+                ui.tool_header(action.action.replace("_", " "), is_error=not outcome.success)
+                ui.tool_output(outcome.output)
+            self._emit("tool", source=self._source, name=action.action, description=description,
+                       success=outcome.success, denied=False, output=(outcome.output or "")[:4000])
+            self._emit("state", state="thinking", source=self._source, detail="")
+            self.working.add_action_result(action.action, outcome.output, outcome.success)
+            result(action, outcome.output if outcome.success else f"Error: {outcome.output}", True)
 
-            # Display tool result directly to user
-            if result.output:
-                label = action.action.replace("_", " ")
-                ui.tool_header(label, is_error=not result.success)
-                ui.tool_output(result.output)
-
-            # Track result in working memory
-            self.working.add_action_result(action.action, result.output, result.success)
-            tool_results.append((action.action, result.output, result.success))
-
-            # Any tool execution means we loop back for the brain to summarize
-            if action.action != "respond":
-                tool_executed = True
-
-            # Save non-streamed assistant responses to recent memory + route
-            if action.action == "respond" and result.success:
-                source = self._current_event.source if self._current_event else "cli"
-                await self.recent.add("assistant", action.content, source)
-                await self.router.send(source, action.content)
-
-        return tool_results, tool_executed
+        return outputs if collect else needs_loop
 
     def _describe_action(self, action: BrainAction) -> str:
         if action.action == "run_command":
             return f"Run command: {action.command}"
-        elif action.action == "write_file":
+        if action.action == "write_file":
             return f"Write to: {action.path} ({len(action.content)} chars)"
-        elif action.action == "read_file":
+        if action.action == "read_file":
             return f"Read: {action.path}"
-        elif action.action == "list_directory":
+        if action.action == "list_directory":
             return f"List directory: {action.path or '.'}"
-        elif action.action == "respond":
-            return f"Respond: {action.content[:80]}..."
         return f"{action.action}: {action.content[:80]}"

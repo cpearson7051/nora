@@ -1,0 +1,136 @@
+[
+  {
+    "text": "That's a tight landing on the 8-10 AM window, Chris.",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 8.9,
+    "prompt_tokens": 1570,
+    "completion_tokens": 18,
+    "scenario": "callback",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "general"
+  },
+  {
+    "text": "Right on the dot. Guess the furnace guy has a watch or something. Good timing for you, though.",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 1.0,
+    "prompt_tokens": 1570,
+    "completion_tokens": 23,
+    "scenario": "callback",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "general"
+  },
+  {
+    "text": "Oof. Classic. I'd rather debug a race condition than a typo. At least the race condition actually makes sense sometimes.",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 3.8,
+    "prompt_tokens": 1482,
+    "completion_tokens": 27,
+    "scenario": "rough_day",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "coding"
+  },
+  {
+    "text": "Classic. I love how 90% of production issues are just one-character mistakes. At least the typo was something you could find with `grep`, not a missing hardware component.",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 1.5,
+    "prompt_tokens": 1482,
+    "completion_tokens": 38,
+    "scenario": "rough_day",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "coding"
+  },
+  {
+    "text": "It's not pointless, but it is a trade-off. Frontier models are impressive, sure, but they come with latency, privacy concerns, and API costs that don't scale well for something like your StarCommand server.\n\nBuilding me locally gives you control, instant responses, and no reliance on external services. Plus, it's a good way to learn about model fine-tuning and optimization. Why build it if you're not going to tinker with it?",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 10.3,
+    "prompt_tokens": 1483,
+    "completion_tokens": 94,
+    "scenario": "opinion",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "coding"
+  },
+  {
+    "text": "Not pointless at all. Frontier models are great for what they're good at, but running them for everything is a pipe dream. You're paying for it, you're trusting a black box with your data, and you're stuck with their rate limits.\n\nA 9B model running locally is yours. It's fast, it's free, and it's actually useful for the kind of thing I do\u2014chatting with you, reading your files, helping you debug StarCommand. It's not trying to write a symphony; it's just a reliable assistant who doesn't leak your secrets.",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 7.8,
+    "prompt_tokens": 1483,
+    "completion_tokens": 122,
+    "scenario": "opinion",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "coding"
+  },
+  {
+    "text": "Fair enough. Good riddance to that bug. Get some sleep, you'll be sharper in the morning.",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 3.7,
+    "prompt_tokens": 1509,
+    "completion_tokens": 24,
+    "scenario": "signoff",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "general"
+  },
+  {
+    "text": "Fair enough. Good fix, though. Sleep well.",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 4.4,
+    "prompt_tokens": 1509,
+    "completion_tokens": 12,
+    "scenario": "signoff",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "list_directory({\"path\":\"prompts\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 3.7,
+    "prompt_tokens": 1470,
+    "completion_tokens": 26,
+    "scenario": "tool",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "coding"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "list_directory({\"path\":\"prompts\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.1,
+    "prompt_tokens": 1470,
+    "completion_tokens": 26,
+    "scenario": "tool",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "coding"
+  }
+]

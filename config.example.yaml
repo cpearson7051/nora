@@ -1,0 +1,57 @@
+# Copy to config.yaml (which is gitignored) and adjust.
+
+nora:
+  owner_name: Your Name           # the person Nora belongs to; used in her prompts
+
+llm:
+  # Any OpenAI-compatible server. Nora sends one request at a time and, in normal
+  # chat, one request per message, so it can share a server with other programs.
+  chat_url: http://127.0.0.1:8081
+  # Optional embeddings server (llama-server --embeddings with nomic-embed-text).
+  # Leave blank to search memories by keyword instead.
+  embed_url: ""
+  embed_model: nomic-embed-text-v1.5      # tag stored with each vector
+  think: false                            # Qwen thinking mode; slow on small GPUs
+  max_prompt_tokens: 6000                 # server --ctx-size minus room for the reply
+
+memory:
+  recent_turns: 25            # prior messages sent as chat history
+  longterm_top_k: 6           # most memories added to a prompt
+  min_similarity: 0.55        # embeddings mode: cosine cutoff for "relevant"
+  db_path: data/memory.db
+
+background:
+  consolidate_after_idle_seconds: 300   # quiet time before memory consolidation
+  verify_memories: true                 # a second call checks each extracted memory against the transcript
+  personality_min_new_memories: 5       # new style/preference/insight memories before re-synthesis
+  decay_interval_seconds: 3600
+
+pipeline:
+  max_loops: 12               # brain calls per message, including tool follow-ups
+  loop_timeout_seconds: 320
+  brain_timeout_seconds: 180
+
+brains:
+  enable_coding_brain: false  # adds a second model call for technical requests
+
+terrarium:
+  enabled: false
+  base_url: http://localhost:3000/api
+  api_key: your-api-key
+  poll_interval: 30.0
+
+server:
+  # Chat server for the Nora app (ui/ in a browser, or the desktop app in app/).
+  # `nora serve` (the service in ops/nora) always runs it; plain `nora` only if enabled.
+  enabled: false
+  listen: ["127.0.0.1", "tailscale"]   # "tailscale" = this machine's Tailscale IP (other devices on your tailnet)
+  port: 8790
+  token: ""                            # empty: generated once into data/app-token; `nora token` prints it
+  approval_timeout_seconds: 120        # run_command/write_file requests nobody answers are denied
+
+action_permissions:
+  read_file: auto
+  list_directory: auto
+  write_file: confirm
+  run_command: confirm
+  delete_file: deny

@@ -1,229 +1,162 @@
 # Nora
 
-**Neural Operations and Reasoning Assistant** — a local AI companion with persistent memory and emergent personality.
+**Neural Operations and Reasoning Assistant** — a local AI companion with persistent memory and a personality that develops over time.
 
-Nora runs entirely on your hardware using local LLMs via [Ollama](https://ollama.com). She uses a multi-model pipeline to make small models punch above their weight: parallel 2B parsers handle understanding, a coalescer assembles context, and a larger brain model generates responses with tool use. Between conversations, Nora consolidates what she's learned into long-term memory and gradually develops a personality shaped by your interactions.
+Nora runs on your own hardware against any OpenAI-compatible server (llama.cpp's `llama-server`, Ollama's `/v1`, and so on). She's built to share one mid-sized model with other programs: a normal chat message is a single model call, background memory work waits until the conversation has gone quiet, and she never sends two requests at once. Between conversations she distills what she's learned into long-term memory and updates a short note about how she comes across.
 
 ## Architecture
 
 ```
-                         ┌──────────────┐
-                         │  Perception  │  CLI, Terrarium, (future: Discord, etc.)
-                         └──────┬───────┘
-                                │
-                         ┌──────▼───────┐
-                         │  Task Queue  │  Priority: user > goals > idle
-                         └──────┬───────┘
-                                │
-              ┌─────────────────▼─────────────────┐
-              │          3x Parsers (2B)           │  Intent, Entity, Emotion
-              │          (run in parallel)         │  → key:value output
-              └─────────────────┬─────────────────┘
-                                │
-                         ┌──────▼───────┐
-                         │  Coalescer   │  Assembles context from parsers,
-                         │ (no LLM)    │  memory, relationships, personality
-                         └──────┬───────┘
-                                │
-                         ┌──────▼───────┐
-                         │    Brain     │  Larger model with tool calling
-                         │  (streaming) │  → actions + responses
-                         └──────┬───────┘
-                                │
-              ┌─────────────────▼─────────────────┐
-              │           Action Layer             │
-              │  respond │ shell │ file ops │ goals │
-              └─────────────────┬─────────────────┘
-                                │
-                         ┌──────▼───────┐
-                         │ Output Router │  CLI console + external platforms
-                         └──────────────┘
+  Perception (CLI, Terrarium, ...)
+        │
+  Task Queue           user messages > goal steps > idle work
+        │
+  Coalescer (no LLM)   prior turns for this source, relevant memories,
+        │              personality note, relationship, active goal
+        │
+  Brain (1 call)       character prompt + context → real chat turns →
+        │              streamed reply and/or native tool calls
+        │
+  Action Layer         list/read/write files, shell, goals (permission-gated)
+        │   └── tool results go back to the brain for a follow-up reply
+        │
+  Output Router        console + external platforms
 ```
 
-### Pipeline in Detail
+### One message, step by step
 
-1. **Perception** — Input plugins yield `PerceptionEvent` objects from any source. Currently: interactive CLI (prompt_toolkit) and Terrarium (social platform polling). The plugin interface is simple to extend.
+1. **Perception** — input plugins yield `PerceptionEvent`s (interactive CLI, Terrarium polling).
+2. **Task queue** — an `asyncio.PriorityQueue`; user messages always jump ahead of goal steps and idle work.
+3. **Coalescer** — pure Python. Loads the recent turns for this source (so platforms don't bleed into each other), searches long-term memory with the new message plus the previous one, and gathers the personality note, relationship record and active goal.
+4. **Brain** — one streamed call. The system prompt is Nora's character (`prompts/brain.yaml`) followed by short context sections; the conversation goes in as real user/assistant turns, ending with the new message. Thinking mode is off by default. If the request would overflow the context window, the oldest turns are dropped first.
+5. **Actions** — tool calls run through a safety gate (auto / confirm / deny per tool). Results go back as tool messages and the brain is called again to follow up, up to `pipeline.max_loops` calls.
+6. **Output router** — the console always shows the reply; external platforms get it through registered responders chosen by source prefix.
 
-2. **Task Queue** — An `asyncio.PriorityQueue` that ensures user messages always interrupt background work. Three priority levels: user messages (0), autonomous goal steps (5), idle tasks (10).
+A chat message costs one model call. A message that uses tools costs one call plus one per round of tool results.
 
-3. **Parsers** — Three 2B models run in parallel to extract structured data:
-   - **Intent** — classifies what the user wants (question, command, conversation, etc.)
-   - **Entity** — extracts people, files, technologies, facts mentioned
-   - **Emotion** — detects tone, energy, sentiment, urgency
+### Autonomous goals
 
-4. **Coalescer** — Pure Python (no LLM). Gathers parser output, recent conversation history, long-term memories, relationship data, and personality brief into a structured context block. Filters by source to prevent context bleed between platforms. Deduplicates memories that already appear in recent history.
+For multi-step work Nora can `set_goal` with a checklist, then take one step (one model call) at a time between your messages, checking items off as she goes. Your messages always take priority. Stall detection pauses a goal that repeats the same action.
 
-5. **Brain** — The main model with streaming output and tool calling. Has access to `read_file`, `write_file`, `list_directory`, `run_command`, and goal management tools (`set_goal`, `check_item`, `complete_goal`). Runs in a loop: generate response, execute tools, feed results back, repeat until done.
+### Background work
 
-6. **Action Layer** — Executes tool calls with a configurable safety gate (auto/confirm/deny per action type). Results feed back into the brain for the next turn.
+Run by `brainstem/scheduler.py`, each job on its own cadence:
 
-7. **Output Router** — Generic routing layer. CLI output always goes to the console. External platforms (Terrarium, future Discord/Slack) receive responses via registered `Responder` implementations, selected by source prefix.
+| Job | Model call? | When |
+|---|---|---|
+| Memory consolidation | 2 calls (extract, then verify each memory against the transcript) | after `background.consolidate_after_idle_seconds` of quiet (default 5 min), when there are new turns |
+| Personality note | 1 call | after quiet time, once `personality_min_new_memories` new observations exist |
+| Memory decay | no | hourly |
+| Embedding backfill | embeddings server only | every minute while idle, if embeddings are configured |
 
-### Autonomous Goals
+## Memory
 
-Nora can work on multi-step tasks between user messages. When she identifies a complex request, she creates a goal with a checklist and works through it one step at a time. User messages always interrupt and take priority. Stall detection catches when she's spinning (same action repeated 3+ times) and pauses the goal.
-
-### Background Processing
-
-During idle time (no user messages, no active goals), the scheduler runs:
-- **Memory consolidation** — a 2B model reviews recent conversations and extracts important facts, preferences, events, and style observations into long-term memory
-- **Memory decay** — unused memories gradually lose relevance
-- **Personality synthesis** — periodically regenerates a personality brief from accumulated style/preference/insight memories
-
-## Memory System
-
-See [memory.md](memory.md) for a detailed explanation of the memory architecture.
-
-**TL;DR:** Four tiers — working memory (in-process, per-task), recent memory (SQLite conversation log), long-term memory (SQLite + ChromaDB with semantic search), and relationship memory (per-entity facts and sentiment). Background consolidation promotes important information from recent to long-term. Personality emerges from accumulated observations, not hardcoded rules.
+See [memory.md](memory.md). In short: working memory for the current task, a SQLite conversation log, long-term memories in SQLite searched by keyword (FTS5) or, if you run an embeddings server, by meaning, and per-person relationship records. Consolidation promotes what matters from the log into long-term memory.
 
 ## Configuration
 
-Everything is configured in `config.yaml`:
-
-```yaml
-ollama:
-  hosts:
-    local: http://localhost:11434
-    # remote: http://192.168.1.x:11434
-  model_host_map:
-    qwen3.5:2b: local
-    qwen3.5:9b: local
-    nomic-embed-text: local
-
-memory:
-  recent_turns: 25
-  longterm_top_k: 15
-  embedding_model: nomic-embed-text
-  db_path: data/memory.db
-  chroma_path: data/chroma
-  max_context_tokens: 16384
-
-pipeline:
-  max_loops: 12
-  loop_timeout_seconds: 320
-  parser_timeout_seconds: 120
-  brain_timeout_seconds: 180
-
-terrarium:
-  enabled: false
-  base_url: http://localhost:3000/api
-  api_key: your-api-key
-  poll_interval: 30.0
-
-action_permissions:
-  respond: auto
-  read_file: auto
-  list_directory: auto
-  write_file: confirm
-  run_command: confirm
-  delete_file: deny
-```
-
-Prompt templates live in `prompts/*.yaml` and include model spec, temperature, and template variables.
+Copy `config.example.yaml` to `config.yaml` (gitignored) and set at least `nora.owner_name` and `llm.chat_url`. Every option is commented there. Prompts live in `prompts/*.yaml`.
 
 ## Models
 
-| Role | Default Model | Size | Purpose |
-|------|--------------|------|---------|
-| Parsers (x3) | qwen3.5:2b | 2B | Intent, entity, emotion extraction |
-| Coalescer | — | — | Pure Python, no LLM |
-| Brain | qwen3.5:9b+ | 9-27B | Main reasoning and tool use |
-| Consolidation | qwen3.5:2b | 2B | Memory extraction from conversations |
-| Personality | qwen3.5:2b | 2B | Personality brief synthesis |
-| Embeddings | nomic-embed-text | — | Semantic search for long-term memory |
+Nora needs one chat model with tool calling. It was tuned on **Qwen3.5-9B** (Q4_K_XL) in llama-server on an 8GB GTX 1070, at about 28 tokens/s with a 1–2s reply time when thinking is off.
 
-Multi-host support lets you run smaller models locally and offload the brain to a more powerful remote machine.
+Embeddings are optional. `nomic-embed-text-v1.5` is small enough (~140MB at Q8) to run on the GPU next to the chat model:
 
-## Project Structure
-
-```
-nora/
-├── main.py                  # Entry point, wires everything together
-├── config.py                # NoraConfig dataclass + YAML loader
-├── perception/
-│   ├── base.py              # PerceptionEvent + InputPlugin protocol
-│   ├── cli.py               # Interactive CLI input (prompt_toolkit)
-│   └── terrarium.py         # Terrarium social platform polling
-├── parsers/
-│   ├── base.py              # Parser base class + key:value output parsing
-│   ├── intent.py            # Intent classification
-│   ├── entity.py            # Entity/fact extraction
-│   └── emotion.py           # Tone/sentiment detection
-├── coalescer/
-│   └── coalescer.py         # Deterministic context assembly
-├── brain/
-│   └── brain.py             # Main brain with streaming + tool calling
-├── brainstem/
-│   ├── orchestrator.py      # Main pipeline loop
-│   ├── task_queue.py        # Priority async task queue
-│   ├── goals.py             # Autonomous goal tracking + stall detection
-│   ├── budget.py            # Loop/time budget enforcement
-│   ├── context_budget.py    # Token budget for context sections
-│   └── scheduler.py         # Background idle task scheduler
-├── memory/
-│   ├── store.py             # SQLite storage layer
-│   ├── working.py           # In-process working memory
-│   ├── recent.py            # Recent conversation buffer
-│   ├── longterm.py          # Long-term memory with ChromaDB
-│   ├── relationship.py      # Per-entity relationship tracking
-│   ├── consolidation.py     # Background memory extraction
-│   ├── personality.py       # Personality brief synthesis
-│   └── embeddings.py        # Embedding service (nomic-embed-text)
-├── action/
-│   ├── base.py              # ActionHandler protocol + ActionResult
-│   ├── respond.py           # Text response display
-│   ├── shell.py             # Shell command execution
-│   ├── file_ops.py          # Read/write/list file operations
-│   ├── safety.py            # Per-action permission gate
-│   ├── output_router.py     # Generic output routing to platforms
-│   └── terrarium_respond.py # Terrarium message sender
-├── llm/
-│   └── ollama_client.py     # Async Ollama HTTP client (multi-host)
-prompts/
-├── brain.yaml               # Brain prompt template
-├── coalescer.yaml           # Coalescer prompt template
-├── parser_intent.yaml       # Intent parser prompt
-├── parser_entity.yaml       # Entity parser prompt
-└── parser_emotion.yaml      # Emotion parser prompt
-config.yaml                  # Global configuration
+```bash
+llama-server -hf nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0 --embeddings --port 8082 -ngl 99
 ```
 
-## Requirements
-
-- Python 3.11+
-- [Ollama](https://ollama.com) running locally (or on a remote host)
-- Required models pulled: `qwen3.5:2b`, your chosen brain model, `nomic-embed-text`
-
-### Python Dependencies
-
-```
-httpx, aiosqlite, chromadb, pyyaml, prompt_toolkit, rich
-```
+Then set `llm.embed_url: http://127.0.0.1:8082`. Memories stored before that are embedded in the background.
 
 ## Running
 
 ```bash
-# Pull required models
-ollama pull qwen3.5:2b
-ollama pull qwen3.5:9b      # or your preferred brain model
-ollama pull nomic-embed-text
-
-# Install dependencies
-pip install -e .
-
-# Run
-python -m nora.main
+uv venv .venv && uv pip install --python .venv/bin/python -e '.[dev]'
+cp config.example.yaml config.yaml   # then edit
+.venv/bin/python -m nora.main
 ```
 
-Logs go to `data/nora.log`. Watch them live with:
+Logs go to `data/nora.log` (`tail -f data/nora.log`). Tests: `.venv/bin/pytest`.
+
+Only one Nora runs at a time (`data/nora.lock`), since two would both run memory jobs on the same database.
+
+## The Nora app
+
+Nora can run without a terminal and be talked to from a chat window instead:
+
 ```bash
-tail -f data/nora.log              # Linux/Mac/Git Bash
-Get-Content data/nora.log -Wait    # PowerShell
+.venv/bin/nora serve      # or install it as a systemd user service: ops/nora/install.sh
+.venv/bin/nora token      # the addresses and token the app needs
+```
+
+`nora serve` starts a small server (`server:` in the config): one WebSocket at `/api/ws` carries your messages, her streamed replies and live events (what she's doing, tools she ran, memories she used, approval requests, brain and GPU status). Every connection needs the token from `data/app-token`. With `"tailscale"` in `server.listen`, other devices on your tailnet can connect.
+
+Two ways in, same UI (`ui/`):
+
+- **Browser**: open the link `nora token` prints (`http://<address>:8790/#token=…`). Works on a phone too.
+- **Desktop app**: `app/` is a Tauri 2 shell around `ui/`. See [app/README.md](app/README.md) for building it on Windows.
+
+What the window shows (styled in Night Relay, the Violet Relay theme from `violet-relay-factory/board/src/styles/tokens.css`):
+
+- **Portrait** (left): an 80×100 pixel-art scene of Nora, a violet-haired cyberpunk girl in a headset, in front of a night city, scaled by whole pixels to fit. Her expression follows what she's doing: idle, thinking (eyes up, thought dots), talking (mouth moves with the streamed text), running a tool (reading a holo panel), waiting for your OK, reflecting (memory consolidation), asleep (brain down, or cooling off after the GPU watchdog tripped), happy after a reply, error. Her headset LEDs carry the state colour, and a sweat drop appears when the GPU is at 80°C or more. The art is drawn from shapes in `ui/sprite.js`, so it can be tuned or replaced.
+- **Chat** (right): replies stream in; each has how long until the first word (mostly time queued behind the game bots on the shared 9B), total time, brain calls, and which memories went into the prompt. Tool runs are collapsible cards; approval requests have Allow/Deny buttons. `run_command` and `write_file` ask in the window; unanswered requests are denied after `server.approval_timeout_seconds`, and they're denied outright if no window is connected.
+- **Status bar** (bottom): connection, brain up/down, GPU temperature and load, number of long-term memories, settings.
+
+Below 720px wide (a phone) the portrait moves to the top.
+
+The app's conversation is its own thread (`app` source), separate from the terminal's. Both count as you, and long-term memory is shared.
+
+## Project structure
+
+```
+nora/
+├── main.py                  # Entry point; build() wires the components
+├── config.py                # Config dataclasses + YAML loader
+├── llm/
+│   ├── client.py            # OpenAI-compatible client (chat, streaming, tools, embeddings)
+│   └── prompt.py            # PromptTemplate (prompts/*.yaml)
+├── events.py                # Event stream (what Nora is doing) for the app
+├── server/
+│   ├── app.py               # App server: WebSocket, token auth, approvals, static UI
+│   └── status.py            # Brain / GPU / watchdog / memory status snapshot
+├── perception/              # Input plugins: CLI, Terrarium
+├── coalescer/coalescer.py   # Context gathering (no LLM)
+├── brain/
+│   ├── brain.py             # System prompt, chat turns, trimming, tool definitions
+│   ├── router.py            # Keyword router for the optional coding worker
+│   ├── contracts.py         # Structured specialist output
+│   └── workers/coding.py    # Optional coding specialist (second call)
+├── brainstem/
+│   ├── orchestrator.py      # Message pipeline, tool loop, goal steps
+│   ├── task_queue.py        # Priority queue
+│   ├── goals.py             # Goals, checklists, stall detection
+│   ├── budget.py            # Loop/time budget per message
+│   └── scheduler.py         # Idle-time background jobs
+├── memory/
+│   ├── store.py             # SQLite schema and queries (incl. FTS5, vectors, meta)
+│   ├── working.py           # Per-task state
+│   ├── recent.py            # Conversation log
+│   ├── longterm.py          # Long-term memory search (keywords or embeddings)
+│   ├── embeddings.py        # Optional embeddings client wrapper
+│   ├── relationship.py      # Per-person records
+│   ├── consolidation.py     # Conversation → long-term memories (background)
+│   └── personality.py       # Personality note (background)
+└── action/                  # Tool handlers, safety gate, output routing
+prompts/
+├── brain.yaml               # Nora's character and tool rules
+└── coding_brain.yaml        # Coding specialist
+experiments/chat_ab/         # Prompt-layout comparison harness and results
+ui/                          # Chat window (HTML/CSS/JS, no build step) and the pixel sprite
+app/                         # Tauri 2 desktop shell around ui/
+ops/
+├── nora/                    # systemd user service for `nora serve`
+└── gpu-watchdog/            # Stops the shared LLM server when the GPU runs hot
 ```
 
 ## Extending
 
-### Adding an Input Source
+### Adding an input source
 
 Implement `InputPlugin` and register it in `main.py`:
 
@@ -241,9 +174,9 @@ class DiscordInput(InputPlugin):
             )
 ```
 
-### Adding an Output Destination
+### Adding an output destination
 
-Implement the `Responder` protocol and register with the router:
+Implement the `Responder` protocol and register it with the router:
 
 ```python
 class DiscordResponder:
@@ -255,4 +188,4 @@ class DiscordResponder:
 router.register("discord", DiscordResponder())
 ```
 
-The source prefix (`discord:channel-name`) automatically routes responses to the right place.
+The source prefix (`discord:channel-name`) routes replies to the right place.

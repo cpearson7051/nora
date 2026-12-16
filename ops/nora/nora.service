@@ -1,0 +1,14 @@
+[Unit]
+Description=Nora (service mode: chat with her in the Nora app)
+After=network-online.target starcommand-llm.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=@NORA_DIR@/.venv/bin/nora serve
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

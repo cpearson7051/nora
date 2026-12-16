@@ -18,6 +18,11 @@ class RecentMemory:
     async def get_recent(self, limit: int | None = None, source: str | None = None) -> list[dict]:
         return await self.store.get_recent_conversations(limit or self.max_turns, source=source)
 
+    async def get_turns(self, limit: int | None = None, source: str | None = None) -> list[dict]:
+        """Recent turns as chat messages ({role, content}), oldest first."""
+        turns = await self.get_recent(limit, source=source)
+        return [{"role": t["role"], "content": t["content"]} for t in turns]
+
     async def to_context_string(self, limit: int | None = None, source: str | None = None) -> str:
         """Format recent conversations for prompt injection with timestamps.
 
@@ -34,7 +39,7 @@ class RecentMemory:
 
             # Add source prefix for non-CLI conversations
             prefix = ""
-            if source_tag and source_tag != "cli" and not source:
+            if source_tag and source_tag not in ("cli", "app") and not source:
                 prefix = f"({source_tag}) "
 
             if ts:
