@@ -1,0 +1,16 @@
+[Unit]
+Description=GPU watchdog: stop starcommand-llm above 85C, restart it at 70C
+After=starcommand-llm.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/gpu-watchdog
+Environment=GPU_WATCHDOG_SERVICE=starcommand-llm.service
+Environment=GPU_WATCHDOG_STOP_AT=85
+Environment=GPU_WATCHDOG_RESUME_AT=70
+Environment=GPU_WATCHDOG_INTERVAL=30
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

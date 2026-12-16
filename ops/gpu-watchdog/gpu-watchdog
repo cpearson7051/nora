@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# gpu-watchdog: stop an LLM service when the GPU runs hot, start it again once it cools.
+#
+#   gpu-watchdog            check every GPU_WATCHDOG_INTERVAL seconds, forever
+#   gpu-watchdog --once     a single check (for testing)
+#   gpu-watchdog --status   print temperature, service state, and whether the watchdog stopped it
+#
+# It only restarts a service it stopped itself, so a manual stop is left alone.
+# Plain code on purpose: whatever stops the model can't rely on the model to restart it.
+set -uo pipefail
+
+SERVICE="${GPU_WATCHDOG_SERVICE:-starcommand-llm.service}"
+STOP_AT="${GPU_WATCHDOG_STOP_AT:-85}"          # °C: stop the service at or above this
+RESUME_AT="${GPU_WATCHDOG_RESUME_AT:-70}"      # °C: restart it at or below this
+INTERVAL="${GPU_WATCHDOG_INTERVAL:-30}"        # seconds between checks
+HEARTBEAT="${GPU_WATCHDOG_HEARTBEAT:-600}"     # seconds between routine log lines
+GPU="${GPU_WATCHDOG_GPU:-0}"
+NOTIFY="${GPU_WATCHDOG_NOTIFY:-1}"             # desktop notification on stop/restart
+STATE_DIR="${GPU_WATCHDOG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/gpu-watchdog}"
+MARK="$STATE_DIR/stopped-by-watchdog"
+
+LAST_TEMP="?"
+LAST_STATE="?"
+
+notify() {
+    [[ "$NOTIFY" == 1 ]] || return 0
+    command -v notify-send >/dev/null 2>&1 && notify-send -a "GPU watchdog" "GPU watchdog" "$*" 2>/dev/null
+    return 0
+}
+
+read_temp() {
+    local t
+    if ! t=$(nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits -i "$GPU" 2>&1); then
+        echo "nvidia-smi failed: $t" >&2
+        return 1
+    fi
+    t="${t//[[:space:]]/}"
+    if ! [[ "$t" =~ ^[0-9]+$ ]]; then
+        echo "unexpected nvidia-smi output: $t" >&2
+        return 1
+    fi
+    echo "$t"
+}
+
+check() {
+    local temp state
+    if ! temp=$(read_temp); then
+        echo "WARNING: could not read the GPU temperature; taking no action"
+        return 1
+    fi
+    state=$(systemctl --user is-active "$SERVICE" 2>/dev/null)
+    LAST_TEMP=$temp
+    LAST_STATE=$state
+
+    if (( temp >= STOP_AT )); then
+        if [[ "$state" == active || "$state" == activating || "$state" == reloading ]]; then
+            echo "$(date '+%Y-%m-%d %H:%M:%S') at ${temp}C" > "$MARK"
+            echo "GPU at ${temp}C (limit ${STOP_AT}C): stopping $SERVICE"
+            if systemctl --user stop "$SERVICE"; then
+                LAST_STATE=inactive
+                notify "GPU at ${temp}°C: stopped $SERVICE. It restarts once the GPU is at ${RESUME_AT}°C."
+            else
+                echo "ERROR: failed to stop $SERVICE"
+            fi
+        fi
+    elif [[ -f "$MARK" ]] && (( temp <= RESUME_AT )); then
+        echo "GPU cooled to ${temp}C (resume at ${RESUME_AT}C): starting $SERVICE"
+        if systemctl --user start "$SERVICE"; then
+            rm -f "$MARK"
+            LAST_STATE=active
+            notify "GPU cooled to ${temp}°C: restarted $SERVICE."
+        else
+            echo "ERROR: failed to start $SERVICE; will retry on the next check"
+        fi
+    fi
+    return 0
+}
+
+status() {
+    local temp state
+    temp=$(read_temp 2>/dev/null) || temp="unknown "
+    state=$(systemctl --user is-active "$SERVICE" 2>/dev/null)
+    echo "GPU temperature: ${temp}C (stops $SERVICE at ${STOP_AT}C, restarts it at ${RESUME_AT}C)"
+    echo "$SERVICE: $state"
+    if [[ -f "$MARK" ]]; then
+        echo "Stopped by the watchdog $(cat "$MARK"); waiting for the GPU to cool"
+    else
+        echo "The watchdog has not stopped it"
+    fi
+}
+
+if ! (( RESUME_AT < STOP_AT )); then
+    echo "GPU_WATCHDOG_RESUME_AT ($RESUME_AT) must be below GPU_WATCHDOG_STOP_AT ($STOP_AT)" >&2
+    exit 2
+fi
+mkdir -p "$STATE_DIR"
+
+case "${1:-}" in
+    --once) check; exit $? ;;
+    --status) status; exit 0 ;;
+    "") ;;
+    *) echo "usage: gpu-watchdog [--once|--status]" >&2; exit 2 ;;
+esac
+
+echo "watching GPU $GPU every ${INTERVAL}s: stop $SERVICE at ${STOP_AT}C, restart it at ${RESUME_AT}C"
+[[ -f "$MARK" ]] && echo "note: $SERVICE was stopped by the watchdog $(cat "$MARK"); will restart at ${RESUME_AT}C"
+last_beat=0
+while true; do
+    check
+    now=$(date +%s)
+    if (( now - last_beat >= HEARTBEAT )); then
+        echo "GPU ${LAST_TEMP}C, $SERVICE ${LAST_STATE}"
+        last_beat=$now
+    fi
+    sleep "$INTERVAL"
+done
