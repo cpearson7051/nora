@@ -178,6 +178,11 @@ class MemoryStore:
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
+    async def delete_longterm_memory(self, memory_id: int):
+        """Delete a memory; the keyword index and its vector follow (trigger, cascade)."""
+        await self.db.execute("DELETE FROM longterm_memories WHERE id = ?", (memory_id,))
+        await self.db.commit()
+
     async def get_longterm_by_ids(self, ids: list[int]) -> dict[int, dict]:
         if not ids:
             return {}

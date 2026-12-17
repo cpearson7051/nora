@@ -30,9 +30,14 @@ style: Dana writes in lowercase and jokes a lot
 
 Rules:
 - Each memory must make sense on its own months from now. Use names instead of "the user" or "he", and turn relative dates like "tomorrow" into real dates.
-- Only what {owner} or other people actually said. Never record what Nora said, especially about herself.
-- Skip routine moments like saying hi or going to bed.
-- At most 8 lines. If the conversation is only greetings or small talk with nothing lasting, output only: NONE
+- Only what {owner} or other people actually said. Never record what Nora said, did, ran or got wrong.
+- No readings or snapshots of the machine: CPU, memory, disk space, temperatures, what's running. They're out of date within minutes and Nora can check again. How {owner} wants something checked is worth keeping.
+- Skip routine moments: saying hi, going to bed, asking Nora to run a command or check something.
+- Don't repeat what's already remembered (below). If the conversation shows one of those is now wrong or out of date, write the corrected memory and end its line with [replaces N], using that memory's number.
+- At most 8 lines. If there's nothing new and lasting, output only: NONE
+
+Already remembered:
+{existing}
 
 Conversation:
 {conversation}"""
@@ -49,6 +54,32 @@ Candidates:
 {candidates}
 
 For each candidate write one line: its number, a colon, SUPPORTED or UNSUPPORTED, then a few words of reason."""
+
+# Checks on each candidate that don't need a model. The extraction model breaks its
+# own rules often enough (memories about Nora, "CPU at 28.4%" snapshots) that these
+# are worth enforcing in code.
+_ABOUT_NORA_RE = re.compile(r"^\s*(?:on [^,]{3,40},\s*)?nora\b", re.IGNORECASE)
+# A percentage or temperature, or a size that says how much is free/used ("499G free",
+# "38Gi / 60Gi"). A plain size is a spec ("an 8 GB GTX 1070") and is fine.
+_READING_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:%|°\s?C\b|degrees\b"
+    r"|(?:[KMGT]i?B?|gigs?)\b(?=\s*(?:of\s+)?(?:free|used|total|left|available|in use)\b|\s*/))",
+    re.IGNORECASE,
+)
+_REPLACES_RE = re.compile(r"\s*\[replaces\s+#?(\d+)\]\s*$", re.IGNORECASE)
+# How many existing memories the extractor sees, so it doesn't write them again.
+EXISTING_RELATED = 12
+EXISTING_STYLE = 8
+
+
+def rejection_reason(memory_type: str, content: str) -> str:
+    """Why a candidate memory should be dropped without asking a model, or ''."""
+    if _ABOUT_NORA_RE.search(content):
+        return "about Nora"
+    if memory_type != "preference" and '"' not in content and "`" not in content and _READING_RE.search(content):
+        return "a machine reading"
+    return ""
+
 
 _VERDICT_NUMBER = re.compile(r"^\s*\W*(\d+)\W")
 _VERDICT_WORD = re.compile(r"\b(UNSUPPORTED|SUPPORTED)\b", re.IGNORECASE)
@@ -114,8 +145,14 @@ class MemoryConsolidator:
         try:
             transcript = "\n".join(lines)
             today = datetime.now().strftime("%A %d %B %Y")
+            existing = await self._existing_memories(turns)
+            existing_text = "\n".join(
+                f"{m['id']}. {m['memory_type']}: {m['content']}" for m in existing.values()
+            ) or "(nothing yet)"
             response = await self.client.generate(
-                CONSOLIDATION_PROMPT.format(owner=self.owner, today=today, conversation=transcript),
+                CONSOLIDATION_PROMPT.format(
+                    owner=self.owner, today=today, existing=existing_text, conversation=transcript,
+                ),
                 system="You pick out what is worth remembering from conversations. Be literal; never guess.",
                 temperature=0.2,
                 max_tokens=400,
@@ -124,12 +161,23 @@ class MemoryConsolidator:
             )
 
             candidates: list[tuple[str, str]] = []
+            replaces: dict[str, int] = {}
             for line in response.text.strip().splitlines():
                 memory_type, sep, content = line.strip().lstrip("-* ").partition(":")
                 memory_type = memory_type.strip().lower()
                 content = content.strip()
-                if sep and memory_type in VALID_TYPES and len(content) >= 10:
-                    candidates.append((memory_type, content))
+                tag = _REPLACES_RE.search(content)
+                if tag:
+                    content = content[: tag.start()].strip()
+                if not (sep and memory_type in VALID_TYPES and len(content) >= 10):
+                    continue
+                reason = rejection_reason(memory_type, content)
+                if reason:
+                    logger.info("Dropped memory (%s) [%s]: %s", reason, memory_type, content[:80])
+                    continue
+                candidates.append((memory_type, content))
+                if tag and int(tag.group(1)) in existing:
+                    replaces[content] = int(tag.group(1))
 
             if not candidates and response.text.strip().upper() != "NONE":
                 logger.warning("Consolidation output had no usable lines: %r", response.text[:300])
@@ -142,6 +190,10 @@ class MemoryConsolidator:
 
         stored = 0
         for memory_type, content in candidates:
+            old_id = replaces.get(content)
+            if old_id is not None:
+                await self.store.delete_longterm_memory(old_id)
+                logger.info("Replaced memory %d: %s", old_id, existing[old_id]["content"][:80])
             if await self.longterm.is_duplicate(content):
                 logger.debug("Skipping duplicate memory: %s", content[:60])
                 continue
@@ -152,6 +204,21 @@ class MemoryConsolidator:
         await self.store.set_meta(WATERMARK_KEY, str(max(t["id"] for t in turns)))
         logger.info("Consolidated %d turns into %d memories", len(turns), stored)
         return stored
+
+    async def _existing_memories(self, turns: list[dict]) -> dict[int, dict]:
+        """Memories the extractor should see so it doesn't write them again: the ones
+        related to what was said, plus the style notes (the most repeated kind)."""
+        found: dict[int, dict] = {}
+        # One search per message: a single search over the whole window only sees its
+        # first few keywords. Newest messages first, since they decide what's current.
+        for t in reversed([t for t in turns if t["role"] != "assistant"]):
+            if len(found) >= EXISTING_RELATED:
+                break
+            for m in await self.longterm.search(t["content"], top_k=3, touch=False):
+                found.setdefault(m["id"], m)
+        for m in await self.store.get_longterm_memories(memory_type="style", limit=EXISTING_STYLE):
+            found.setdefault(m["id"], m)
+        return dict(sorted(found.items()))
 
     async def _verify(
         self, transcript: str, candidates: list[tuple[str, str]], today: str,

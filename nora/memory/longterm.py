@@ -100,8 +100,9 @@ class LongTermMemory:
                 self._vectors[memory_id] = vec
         return self._vectors
 
-    async def search(self, query: str, top_k: int | None = None) -> list[dict]:
-        """Relevant memories, best first. Each has id, content, memory_type, score."""
+    async def search(self, query: str, top_k: int | None = None, touch: bool = True) -> list[dict]:
+        """Relevant memories, best first. Each has id, content, memory_type, score.
+        touch=False looks without counting it as a use (no access count, no decay reset)."""
         k = top_k or self.top_k
         results: list[dict] = []
         if self.embeddings:
@@ -113,8 +114,9 @@ class LongTermMemory:
         else:
             results = await self._search_keywords(query, k)
 
-        for m in results:
-            await self.store.touch_memory(m["id"])
+        if touch:
+            for m in results:
+                await self.store.touch_memory(m["id"])
         return results
 
     async def _search_vectors(self, query: str, k: int) -> list[dict]:

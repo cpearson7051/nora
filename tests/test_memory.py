@@ -203,3 +203,46 @@ async def test_attached_tool_output_is_shortened_for_history(store):
     turns = await recent.get_turns(source="app")
     assert [t["role"] for t in turns] == ["user", "assistant", "tool", "assistant"]
     assert len(turns[2]["content"]) < HISTORY_TOOL_OUTPUT_CHARS + 20 and turns[2]["content"].endswith("(cut)")
+
+
+def test_rejection_reason_drops_nora_and_machine_readings():
+    from nora.memory.consolidation import rejection_reason
+    assert rejection_reason("event", "Nora emptied Chris's Trash folder on 2026-12-17") == "about Nora"
+    assert rejection_reason("event", "On 2026-12-17, Nora reported CPU2 at 100%") == "about Nora"
+    assert rejection_reason("fact", "Chris's root filesystem has 499G free out of 533G total") == "a machine reading"
+    assert rejection_reason("event", "Chris's GPU reached 73 degrees Celsius on 2026-12-16") == "a machine reading"
+    assert rejection_reason("event", "Chris checked CPU usage, showing 28.4% total") == "a machine reading"
+    # Kept: commands Chris wants used, preferences with numbers, model names, Nora mentioned mid-sentence.
+    assert rejection_reason("fact", 'Chris wants Nora to run "free -h | awk ... %.1f%%" for RAM') == ""
+    assert rejection_reason("preference", "Chris wants the GPU kept under 80°C") == ""
+    assert rejection_reason("fact", "Chris runs Qwen3.5-9B and an 8 GB GTX 1070") == ""
+    assert rejection_reason("event", "Chris checked an image Nora made and said the mug handle was backwards") == ""
+
+
+async def test_consolidation_sees_existing_memories_and_replaces_stale_ones(store, scripted_chat):
+    lt = await filled(store)
+    stale = await lt.add("Chris decided to keep the Qwen3.5-9B as Nora's brain", "fact")
+    style = await lt.add("Chris writes in lowercase", "style")
+    await store.add_conversation("user", "nora's brain is the qwen4 35b now, we retired the qwen3.5 9b", "app")
+    await store.add_conversation("assistant", "Bigger brain, same attitude.", "app")
+    await store.add_conversation("user", "check the cpu for me", "app")
+    await store.add_conversation("assistant", "Total: 28.4%", "app")
+    chat = scripted_chat(generate_text="\n".join([
+        f"fact: Chris switched Nora's brain to Qwen4-35B-A3B on 2026-12-17 [replaces {stale}]",
+        "event: Chris checked CPU usage, showing 28.4% total",           # a reading: dropped
+        "event: Nora said she has a bigger brain now",                  # about Nora: dropped
+        "fact: Chris keeps backups of his models on an external drive [replaces 9999]",  # unknown id: tag ignored
+    ]))
+    consolidator = MemoryConsolidator(store, lt, chat, owner="Chris", verify=False)
+
+    assert await consolidator.consolidate() == 2
+    prompt = chat.generate_calls[0]
+    assert f"{stale}. fact: Chris decided to keep the Qwen3.5-9B as Nora's brain" in prompt
+    assert f"{style}. style: Chris writes in lowercase" in prompt
+    contents = [m["content"] for m in await store.get_longterm_memories(limit=50)]
+    assert "Chris switched Nora's brain to Qwen4-35B-A3B on 2026-12-17" in contents
+    assert "Chris keeps backups of his models on an external drive" in contents
+    assert not any("Qwen3.5-9B as Nora's brain" in c or "28.4%" in c or c.startswith("Nora") for c in contents)
+    # Looking at memories for the prompt doesn't count as using them.
+    rows = await store.get_longterm_by_ids([style])
+    assert rows[style]["access_count"] == 0
