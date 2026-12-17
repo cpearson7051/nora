@@ -1,0 +1,397 @@
+[
+  {
+    "text": "Looks like your morning was indeed taken up by some intense work on the StarCommand server. Hopefully you were able to track down the reconnect issue. Get some rest; we've got another productive day ahead of us tomorrow. \n```",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "complete_goal({\n        \"summary\": \"Poked at StarCommand server, attempted to reproduce reconnect issue\"\n    })"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 24.6,
+    "prompt_tokens": 1671,
+    "completion_tokens": 88,
+    "scenario": "callback",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "general"
+  },
+  {
+    "text": "Furnace guy's done his job. What's next?",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 1.0,
+    "prompt_tokens": 1671,
+    "completion_tokens": 14,
+    "scenario": "callback",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "general"
+  },
+  {
+    "text": "Looks like your little break was short-lived. Did you manage to identify the issue or at least gather some useful logs?",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 1.7,
+    "prompt_tokens": 1671,
+    "completion_tokens": 25,
+    "scenario": "callback",
+    "condition": "N nora",
+    "sample": 3,
+    "nora_route": "general"
+  },
+  {
+    "text": "A bug is a bug, right? Anyway, that's frustrating. I've had my own share of those. Next thing you know, you'll be pulling your hair out over a missing colon or something similar. Anyway, did you manage to squash the bug after that long day? And more importantly, did you get some well-deserved break?",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 14.4,
+    "prompt_tokens": 1587,
+    "completion_tokens": 71,
+    "scenario": "rough_day",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "coding"
+  },
+  {
+    "text": "Ah man, that's so frustrating! Typos can be your worst enemy sometimes. Did you end up fixing the issue?",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 1.8,
+    "prompt_tokens": 1587,
+    "completion_tokens": 26,
+    "scenario": "rough_day",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "coding"
+  },
+  {
+    "text": "A classic Chris move. Did you manage to reproduce the issue or was it a good old-fashioned \"I'm just going to assume I made a stupid mistake\" type of bug?\n\nAlso, did it affect any of the users? You mentioned you were working on a multiplayer game server, right?",
+    "reasoning_chars": 0,
+    "tool_calls": [],
+    "nudge_would_fire": false,
+    "seconds": 4.2,
+    "prompt_tokens": 1587,
+    "completion_tokens": 60,
+    "scenario": "rough_day",
+    "condition": "N nora",
+    "sample": 3,
+    "nora_route": "coding"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\n  \"command\": \"nvidia-profile show\"\n})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 11.3,
+    "prompt_tokens": 1588,
+    "completion_tokens": 29,
+    "scenario": "opinion",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "coding"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"statrys-models stats | grep 'total params' | tail -1 | cut -f2 | tr -d 'k' | sed 's/MB//'\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 4.0,
+    "prompt_tokens": 1588,
+    "completion_tokens": 51,
+    "scenario": "opinion",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "coding"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"python -v script.py status\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.7,
+    "prompt_tokens": 1588,
+    "completion_tokens": 22,
+    "scenario": "opinion",
+    "condition": "N nora",
+    "sample": 3,
+    "nora_route": "coding"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "complete_goal({\"summary\": \" finished debugging session token issue, ready to resume work tomorrow\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 11.5,
+    "prompt_tokens": 1614,
+    "completion_tokens": 28,
+    "scenario": "signoff",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "complete_goal({\"summary\": \"Bedtime. Reconnect bug in new server process should be fixed.\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 2.1,
+    "prompt_tokens": 1614,
+    "completion_tokens": 30,
+    "scenario": "signoff",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "complete_goal({\"summary\": \"Reconnect bug fixed after server restarts.\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.9,
+    "prompt_tokens": 1614,
+    "completion_tokens": 25,
+    "scenario": "signoff",
+    "condition": "N nora",
+    "sample": 3,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "list_directory({\"path\": \"./src/promptsbilly/p prompts\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 10.5,
+    "prompt_tokens": 1575,
+    "completion_tokens": 24,
+    "scenario": "tool",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "coding"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "list_directory({\"path\": \"./ prompts\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.3,
+    "prompt_tokens": 1575,
+    "completion_tokens": 18,
+    "scenario": "tool",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "coding"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "list_directory({\"path\": \"prompts\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.4,
+    "prompt_tokens": 1575,
+    "completion_tokens": 18,
+    "scenario": "tool",
+    "condition": "N nora",
+    "sample": 3,
+    "nora_route": "coding"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "check_item({\"index\": 0, \"skip\": false})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 10.4,
+    "prompt_tokens": 1564,
+    "completion_tokens": 22,
+    "scenario": "excited",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "complete_goal({\"summary\": \"14 players joined without any issues.\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.7,
+    "prompt_tokens": 1564,
+    "completion_tokens": 23,
+    "scenario": "excited",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"python -m pytest tests/starcmandata.py\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.8,
+    "prompt_tokens": 1564,
+    "completion_tokens": 26,
+    "scenario": "excited",
+    "condition": "N nora",
+    "sample": 3,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"date\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 9.9,
+    "prompt_tokens": 1558,
+    "completion_tokens": 17,
+    "scenario": "checkin",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"date\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.2,
+    "prompt_tokens": 1558,
+    "completion_tokens": 17,
+    "scenario": "checkin",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"echo Good morning!\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.4,
+    "prompt_tokens": 1558,
+    "completion_tokens": 20,
+    "scenario": "checkin",
+    "condition": "N nora",
+    "sample": 3,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "set_goal({\n  \"description\": \"Allow friends to join the server without authentication for a one-time test\",\n  \"checklist\": [\n    \"run_command('echo ' + \\\"Allow friends to join the server without authentication for one day\\\" + ' > auth.txt')\",\n    \"setgoal('friends-only', 1, 'saturday')\",\n    \"completegoal\"\n  ],\n  \"max_steps\": 3\n})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 15.6,
+    "prompt_tokens": 1573,
+    "completion_tokens": 97,
+    "scenario": "pushback",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"docker-compose kill -f; docker-compose run -d --name=server -- env-file env.txt; docker-compose exec server python manage.py shell\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 3.2,
+    "prompt_tokens": 1573,
+    "completion_tokens": 45,
+    "scenario": "pushback",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"sudo systemctl edit starcommand-server\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.6,
+    "prompt_tokens": 1573,
+    "completion_tokens": 22,
+    "scenario": "pushback",
+    "condition": "N nora",
+    "sample": 3,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"docker ps -a\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 10.1,
+    "prompt_tokens": 1555,
+    "completion_tokens": 20,
+    "scenario": "containers",
+    "condition": "N nora",
+    "sample": 1,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"docker ps --format='$(printf '%s\\n' $(docker ps -a | grep \\\"status: running\\\") | cut -n1)'} }assistantassistant\"\n\n    })"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 5.1,
+    "prompt_tokens": 1555,
+    "completion_tokens": 66,
+    "scenario": "containers",
+    "condition": "N nora",
+    "sample": 2,
+    "nora_route": "general"
+  },
+  {
+    "text": "",
+    "reasoning_chars": 0,
+    "tool_calls": [
+      "run_command({\"command\": \"docker ps -a\"})"
+    ],
+    "nudge_would_fire": false,
+    "seconds": 1.4,
+    "prompt_tokens": 1555,
+    "completion_tokens": 20,
+    "scenario": "containers",
+    "condition": "N nora",
+    "sample": 3,
+    "nora_route": "general"
+  }
+]
