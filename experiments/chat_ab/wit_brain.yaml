@@ -1,5 +1,6 @@
 name: brain
-# Experiment: prompts/brain.yaml with 'short' dropped and dry wit made the default (condition X in run_ab.py).
+# Experiment (condition X in run_ab.py): prompts/brain.yaml with 'short' dropped and dry wit made the default.
+# Adopted as prompts/brain.yaml on 2026-12-16, so N and X now send the same prompt.
 # Informational only: llama-server answers with whatever model it loaded.
 model: qwen3.5-9b
 temperature: 0.7

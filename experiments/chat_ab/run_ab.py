@@ -14,7 +14,8 @@ Sends the same short conversations to the brain model several ways:
   W  warm      N with warm_brain.yaml: same prompt, but a warmer character description.
   T  sampling  N with character-chat sampling (CHAR_SAMPLING: higher temperature, min_p, DRY).
   S  warm+samp W with CHAR_SAMPLING.
-  X  wit       N with wit_brain.yaml: no 'one to three sentences', dry wit as the default.
+  X  wit       N with wit_brain.yaml: no 'one to three sentences', dry wit as the default
+               (adopted as prompts/brain.yaml on 2026-12-16; N and X are now the same).
 
 All conditions send Nora's tool schemas and the same seeds. Temperature 0.7 and the
 server's other sampling defaults, except T and S.
