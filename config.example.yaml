@@ -49,6 +49,30 @@ server:
   token: ""                            # empty: generated once into data/app-token; `nora token` prints it
   approval_timeout_seconds: 120        # run_command/write_file requests nobody answers are denied
 
+discord:
+  # Moderation watch: alerts on joins, raids and abuse, with Kick/Timeout/Delete buttons. See README.
+  enabled: false
+  token: ""                     # empty: read from data/discord-token
+  guild_ids: []                 # empty: every server the bot is in
+  alert_channel_id: 0           # a private #mod-alerts channel; 0 = DM the moderators
+  moderator_ids: []             # who gets alerts and may press buttons; empty = the server owner
+  ignore_channel_ids: []        # e.g. a channel where anything goes
+  rules: |
+    Be kind to each other; trash talk about the game is fine, about people isn't.
+    No slurs, harassment, threats, NSFW, scams or self-promotion.
+  alert_joins: true             # false: only new accounts and raids
+  new_account_days: 7
+  raid_joins: 5                 # this many joins ...
+  raid_window_seconds: 60       # ... this fast is a raid
+  flood_repeats: 4
+  flood_window_seconds: 30
+  mass_mentions: 5
+  check_messages: true          # the 9B abuse check (one call per batch)
+  check_interval_seconds: 60
+  check_batch_max: 20
+  alert_min_severity: 2         # 1 rude, 2 needs a moderator, 3 urgent
+  timeout_minutes: 60
+
 action_permissions:
   read_file: auto
   list_directory: auto

@@ -17,6 +17,9 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
 ]
+discord = [
+    "discord.py>=2.5",          # the Discord moderation watch (nora/modwatch)
+]
 
 [project.scripts]
 nora = "nora.main:main"

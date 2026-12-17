@@ -241,6 +241,15 @@ async def run(serve: bool = False):
     if serve or config.server.enabled:
         server = await start_server(config, parts, bus, queue)
 
+    # --- Discord moderation watch (optional) ---
+    discord_watch = None
+    if config.discord.enabled:
+        from nora.modwatch.bot import DiscordWatch
+
+        discord_watch = DiscordWatch(config.discord, client, PROJECT_ROOT / "data", bus)
+        if not discord_watch.start():
+            discord_watch = None
+
     # --- Terrarium (optional) ---
     terrarium_input = None
     if config.terrarium.enabled:
@@ -327,6 +336,10 @@ async def run(serve: bool = False):
     if "embed_error" in status:
         say(f"[yellow]Embeddings server unreachable ({status['embed_error'][:80]}); using keyword memory search[/yellow]")
     say(f"[dim]Memory search: {memory_mode} · Logs: data/nora.log[/dim]")
+    if discord_watch:
+        say("[dim]Discord watch: starting (alerts go to " + (
+            f"channel {config.discord.alert_channel_id}" if config.discord.alert_channel_id else "moderators by DM"
+        ) + ")[/dim]")
     if server:
         say(f"[dim]App server: {', '.join('http://' + b for b in server.bound) or 'not listening yet'} · `nora token` shows the token[/dim]")
     if not serve:
@@ -344,6 +357,8 @@ async def run(serve: bool = False):
         stop.set()
         if server:
             await server.stop()
+        if discord_watch:
+            await discord_watch.stop()
         if terrarium_input:
             await terrarium_input.stop()
         await scheduler.stop()

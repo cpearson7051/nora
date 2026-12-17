@@ -254,6 +254,7 @@ code { font-family: var(--vrf-font-mono); }
 
 .note { align-self: center; font-size: 0.75rem; color: var(--vrf-text-faint); }
 .note.error { color: var(--vrf-danger); }
+.note.attention { color: var(--vrf-attention); }
 
 .composer {
   display: flex;

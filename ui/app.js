@@ -131,6 +131,10 @@
       case "done": if (mine) finishTurn(ev); break;
       case "approval_request": addApproval(ev); attention(); break;
       case "approval_resolved": resolveApproval(ev); break;
+      case "notice":
+        addNote((ev.source === "discord" ? "Discord · " : "") + ev.text, ev.severity >= 2 ? "attention" : "");
+        if (ev.severity >= 2) attention();
+        break;
       case "error":
         sprite.flash("error", 4000);
         if (mine) addNote("Something went wrong: " + ev.message, "error");

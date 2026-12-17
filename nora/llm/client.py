@@ -176,6 +176,7 @@ class LLMClient:
         max_tokens: int,
         think: bool | None,
         stream: bool,
+        response_format: dict | None = None,
     ) -> dict:
         payload: dict[str, Any] = {
             "messages": messages,
@@ -187,6 +188,8 @@ class LLMClient:
             payload["model"] = self.chat_model
         if tools:
             payload["tools"] = tools
+        if response_format:
+            payload["response_format"] = response_format
         think = self.think if think is None else think
         payload["chat_template_kwargs"] = {"enable_thinking": bool(think)}
         if stream:
@@ -236,9 +239,13 @@ class LLMClient:
         max_tokens: int = 2048,
         timeout_seconds: float | None = None,
         think: bool | None = None,
+        response_format: dict | None = None,
     ) -> ChatResponse:
-        """Non-streaming chat completion."""
-        payload = self._chat_payload(messages, tools, temperature, max_tokens, think, stream=False)
+        """Non-streaming chat completion. `response_format` constrains the reply, e.g.
+        {"type": "json_schema", "json_schema": {"name": ..., "schema": {...}}}."""
+        payload = self._chat_payload(
+            messages, tools, temperature, max_tokens, think, stream=False, response_format=response_format,
+        )
         started = time.monotonic()
         async with self._chat_lock:
             resp = await self._client(self.chat_url).post(

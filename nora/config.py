@@ -77,6 +77,30 @@ class ServerConfig:
 
 
 @dataclass
+class DiscordConfig:
+    # Moderation watch for Discord servers: alerts on joins and abuse, buttons to act. See README.
+    enabled: bool = False
+    token: str = ""                          # empty: read from data/discord-token
+    guild_ids: list[int] = field(default_factory=list)          # empty: every server the bot is in
+    alert_channel_id: int = 0                # 0: DM the moderators instead
+    moderator_ids: list[int] = field(default_factory=list)      # empty: each server's owner
+    ignore_channel_ids: list[int] = field(default_factory=list)
+    rules: str = ""                          # your server rules, given to the abuse check
+    alert_joins: bool = True                 # every join; off: only new accounts and raids
+    new_account_days: float = 7
+    raid_joins: int = 5                      # this many joins ...
+    raid_window_seconds: float = 60          # ... within this many seconds is a raid
+    flood_repeats: int = 4
+    flood_window_seconds: float = 30
+    mass_mentions: int = 5
+    check_messages: bool = True              # the abuse check (one 9B call per batch)
+    check_interval_seconds: float = 60
+    check_batch_max: int = 20
+    alert_min_severity: int = 2              # 1 rude, 2 needs a moderator, 3 urgent
+    timeout_minutes: int = 60
+
+
+@dataclass
 class NoraConfig:
     nora: NoraIdentity = field(default_factory=NoraIdentity)
     llm: LLMConfig = field(default_factory=LLMConfig)
@@ -86,6 +110,7 @@ class NoraConfig:
     terrarium: TerrariumConfig = field(default_factory=TerrariumConfig)
     brains: BrainsConfig = field(default_factory=BrainsConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
+    discord: DiscordConfig = field(default_factory=DiscordConfig)
     action_permissions: dict[str, str] = field(default_factory=lambda: {
         "read_file": "auto",
         "list_directory": "auto",
@@ -126,5 +151,6 @@ def load_config(config_path: str | Path = "config.yaml") -> NoraConfig:
         terrarium=_section(TerrariumConfig, raw.get("terrarium"), "terrarium"),
         brains=_section(BrainsConfig, raw.get("brains"), "brains"),
         server=_section(ServerConfig, raw.get("server"), "server"),
+        discord=_section(DiscordConfig, raw.get("discord"), "discord"),
         action_permissions=raw.get("action_permissions") or NoraConfig().action_permissions,
     )

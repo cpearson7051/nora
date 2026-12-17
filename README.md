@@ -113,6 +113,41 @@ Below 720px wide (a phone) the portrait moves to the top.
 
 The app's conversation is its own thread (`app` source), separate from the terminal's. Both count as you, and long-term memory is shared.
 
+## Discord moderation watch
+
+Nora can watch your Discord servers for you and ask before acting (`nora/modwatch/`, `discord:` in the config). She posts an alert when:
+
+- **someone joins**, with how old their account is. Accounts under a week old are flagged; under a day, you're pinged and get **Timeout** and **Kick** buttons. `alert_joins: false` keeps only the flagged ones.
+- **a raid starts**: `raid_joins` joins within `raid_window_seconds`. You get one urgent alert, and join alerts pause for that window.
+- **someone floods** the same message, mass-mentions, or posts an invite to another server within a day of joining. These are checked in code as each message arrives.
+- **a message is abusive**: harassment, slurs, hate, threats, doxxing, scams. Messages pile up and are checked in batches by the 9B, one call per batch every `check_interval_seconds` (sooner when `check_batch_max` are waiting). The call has no tools, and llama-server constrains the reply to a JSON schema, so it always parses and can only give verdicts. Banter, swearing and trash talk about the game count as fine. Severity 1 ("rude") is logged without an alert. Edited messages are checked again.
+- **someone may hurt themselves**: you get an alert that says they may need support, with no Kick button.
+- **Discord's own AutoMod** blocks or flags something.
+
+Message alerts quote the message, link to it, count the person's earlier alerts in the last 30 days, and have **Delete message**, **Timeout** (`timeout_minutes`), **Kick** and **Dismiss** buttons. Nothing happens until a moderator presses one. The alert then says who did what, and every action is logged in `data/modwatch.db`. Moderators are `moderator_ids`, or the server owner when that's empty. Their own messages aren't checked, and only they can press the buttons. Buttons keep working after Nora restarts.
+
+Alerts go to `alert_channel_id`, pinging the moderators for anything flagged, or by DM when it's 0. They also show as a line in Nora's window.
+
+Discord messages never reach Nora's chat brain or her tools; the batch check is the only model call made over them, and its prompt tells the model the messages are data, not instructions.
+
+### Setting it up
+
+1. Install the Discord library: `uv pip install --python .venv/bin/python -e '.[discord]'`.
+2. At <https://discord.com/developers/applications>, create an application called Nora. Under **Bot**:
+   - Reset the token and save it without it touching your shell history:
+     ```bash
+     read -rs T && printf '%s\n' "$T" > data/discord-token && chmod 600 data/discord-token && unset T
+     ```
+   - Turn on **Server Members Intent** and **Message Content Intent**.
+   - Turn off **Public Bot**, so only you can add her to servers.
+   - Upload `app/src-tauri/icons/icon.png` as her avatar if you like.
+3. Under **OAuth2 → URL Generator**, tick the `bot` scope and these permissions: View Channels, Send Messages, Embed Links, Read Message History, Manage Messages, Kick Members, Moderate Members. Open the URL it gives and pick your server.
+4. In the server, under **Server Settings → Roles**, drag Nora's role above the roles of the people she may need to kick or time out.
+5. Optional: make a private `#mod-alerts` channel that only moderators and Nora can see. Turn on Developer Mode (User Settings → Advanced), right-click the channel, **Copy Channel ID**, and put it in `alert_channel_id`.
+6. Add the `discord:` section to `config.yaml` (see `config.example.yaml`). At least set `enabled: true`; `rules:` is worth filling in. Then restart Nora: `systemctl --user restart nora`.
+
+Also worth turning on: Discord's **AutoMod** (Server Settings → Safety Setup) blocks common slurs and spam before anyone sees them, at no cost to the GPU, and Nora reports what it catches.
+
 ## Project structure
 
 ```
@@ -148,6 +183,7 @@ nora/
 │   ├── relationship.py      # Per-person records
 │   ├── consolidation.py     # Conversation → long-term memories (background)
 │   └── personality.py       # Personality note (background)
+├── modwatch/                # Discord moderation watch: joins, raids, floods, the batch abuse check, buttons
 └── action/                  # Tool handlers, safety gate, output routing
 prompts/
 ├── brain.yaml               # Nora's character and tool rules
