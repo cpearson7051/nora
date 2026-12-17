@@ -36,8 +36,9 @@
     get id() { return this.current; }
     get name() { return AVATARS.find((a) => a.id === this.current).name; }
     get canvas() { return this.active.canvas; }
-    // The small sprite only looks right at whole-number zoom.
-    get integerScale() { return this.active === this.neon; }
+    // Pixel art (Desk and Neon) only looks right at whole-number zoom. Only the WebGL portrait is
+    // smooth, and it carries the "after-hours" class, so this also covers the pixel fallback.
+    get integerScale() { return !this.canvas.classList.contains("after-hours"); }
 
     use(id) {
       if (!known(id)) id = AVATARS[0].id;

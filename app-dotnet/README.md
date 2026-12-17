@@ -35,12 +35,12 @@ The settings dialog asks for two things. Run `nora token` on the Nora machine to
 
 ## What the window does
 
-- **pin** in the status bar keeps the window on top.
+- **pin** in the status strip (top right) keeps the window on top.
 - The taskbar button flashes when Nora replies or asks for approval while the window is in the background. The title shows how many you haven't seen.
 - It remembers its size and position.
 - It has a dark title bar. On Windows 11 the caption and border use Night Relay's colours.
 - Links open in your browser, never in the window.
-- Below 720px wide it switches to the compact layout: a small portrait on top, chat below.
+- Below 720px wide it switches to the compact layout: the portrait becomes a header, chat below.
 
 Its data lives in `%LOCALAPPDATA%\Nora`: the WebView2 profile (which holds the address and token you entered) and `window.json`. Delete that folder to reset the app.
 

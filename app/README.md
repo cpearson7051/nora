@@ -27,7 +27,7 @@ cargo tauri build    # installer: target\release\bundle\nsis\Nora_0.2.0_x64-setu
 
 The first build compiles a few hundred crates and takes a while; later builds are quick. Changes to `ui/` need a rebuild of the app (a browser pointed at Nora picks them up on reload).
 
-On first launch, the settings dialog asks for the server address and token. **pin** in the status bar keeps the window on top.
+On first launch, the settings dialog asks for the server address and token. **pin** in the status strip (top right) keeps the window on top.
 
 Recent WebView2 runtimes may ask once whether the app can reach devices on your local network. Allow it: Nora's Tailscale address counts as local, and the app's page (`http://tauri.localhost`) needs that permission to connect. If you'd rather skip the Rust toolchain, `../app-dotnet` is the same window built with .NET 10 instead, and it grants this permission itself.
 

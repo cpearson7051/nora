@@ -29,8 +29,23 @@
   // The portrait, in whichever avatar was picked last. (settings.pixel is from the earlier
   // on/off switch for the desk pixel art.)
   const sprite = new window.NoraAvatar($("sprite"), settings.avatar || (settings.pixel ? "desk" : "after-hours"));
+  const root = document.documentElement;
   const log = $("log");
   const input = $("input");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  // The avatar and the page's accent colour (--signal in style.css) follow the same state.
+  function look(state) {
+    sprite.setState(state);
+    root.dataset.state = state;
+  }
+  let flashTimer = null;
+  function flashLook(face, ms) {
+    sprite.flash(face, ms);
+    root.dataset.flash = face;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => { delete root.dataset.flash; }, ms);
+  }
   let ws = null;
   let connected = false;
   let everConnected = false;
@@ -42,9 +57,11 @@
   let unseen = 0;
   const approvals = new Map();
   let lastAnswered = "";   // description of the last approval card, so its "denied" tool card isn't shown twice
+  let typingEl = null;      // the "Nora is thinking" dots at the end of the log
+  let lastDay = "";         // day of the last message, for the date dividers
   let turn = newTurn();
 
-  function newTurn() { return { bubble: null, lastReply: null, memories: [], gotToken: false }; }
+  function newTurn() { return { bubble: null, lastReply: null, memories: [], gotToken: false, raw: "", paint: 0 }; }
 
   // ── Connection ────────────────────────────────────────────────────
   function connect() {
@@ -108,6 +125,8 @@
         updateComposer();
         setConn(true, "connected · " + serverUrl().replace(/^https?:\/\//, ""));
         log.replaceChildren();
+        typingEl = null;
+        lastDay = "";
         for (const t of ev.history || []) addMsg(t.role === "user" ? "user" : "nora", t.content, "history", t.timestamp);
         approvals.clear();
         for (const a of ev.pending_approvals || []) addApproval(a);
@@ -115,6 +134,8 @@
         applyStatus(ev.status || {});
         onState({ state: "idle", source: "", detail: "" });
         scrollToEnd(true);
+        updateJump();
+        jump.classList.remove("new");
         break;
       case "status": applyStatus(ev); break;
       case "state": onState(ev); break;
@@ -136,8 +157,11 @@
         if (ev.severity >= 2) attention();
         break;
       case "error":
-        sprite.flash("error", 4000);
-        if (mine) addNote("Something went wrong: " + ev.message, "error");
+        flashLook("error", 4000);
+        if (mine) {
+          showTyping(false);
+          addNote("Something went wrong: " + ev.message, "error");
+        }
         break;
     }
   }
@@ -149,9 +173,11 @@
     portrait.classList.toggle("alive", ["thinking", "talking", "tool", "reflecting"].includes(ev.state));
     portrait.classList.toggle("attention", ev.state === "approval");
     const where = describeSource(ev.source);
+    // Dots in the log only while she's working on something you sent from here.
+    showTyping(ev.state === "thinking" && ev.source === "app");
     switch (ev.state) {
       case "thinking":
-        sprite.setState("thinking");
+        look("thinking");
         setActivity(where ? "thinking (" + where + ")…" : "thinking…");
         // Most of a long wait is the shared 9B finishing someone else's request.
         waitTimer = setTimeout(() => {
@@ -159,19 +185,19 @@
         }, 3000);
         break;
       case "talking":
-        sprite.setState("talking");
+        look("talking");
         setActivity(where ? "talking " + where : "talking…");
         break;
       case "tool":
-        sprite.setState("tool");
+        look("tool");
         setActivity("running: " + (ev.detail || "a tool"));
         break;
       case "approval":
-        sprite.setState("approval");
+        look("approval");
         setActivity("needs your OK");
         break;
       case "reflecting":
-        sprite.setState("reflecting");
+        look("reflecting");
         setActivity(ev.detail || "reflecting…");
         break;
       default:
@@ -182,19 +208,19 @@
   function setRestingState() {
     if (!connected) return;
     if (status.cooling) {
-      sprite.setState("sleeping");
+      look("sleeping");
       setActivity("brain is cooling off" + (status.gpu ? " (GPU " + status.gpu.temp + "°C)" : ""));
     } else if (status.brain && status.brain !== "up") {
-      sprite.setState("sleeping");
+      look("sleeping");
       setActivity(status.brain === "loading" ? "brain is waking up…" : "brain is offline");
     } else {
-      sprite.setState("idle");
+      look("idle");
       setActivity("here");
     }
   }
 
   function setOffline(text) {
-    sprite.setState("offline");
+    look("offline");
     setActivity(text);
     document.querySelector(".portrait").classList.remove("alive", "attention");
     for (const id of ["chip-brain", "chip-gpu", "chip-memory"]) $(id).className = "chip";
@@ -240,11 +266,59 @@
   function nearBottom() { return log.scrollHeight - log.scrollTop - log.clientHeight < 80; }
   function scrollToEnd(force) { if (force || nearBottom()) log.scrollTop = log.scrollHeight; }
 
+  // New things go above the typing dots, so the dots stay last.
   function add(el) {
     const stick = nearBottom();
-    log.append(el);
+    if (typingEl && typingEl.parentNode === log) log.insertBefore(el, typingEl);
+    else log.append(el);
     if (stick) log.scrollTop = log.scrollHeight;
+    else $("jump").classList.add("new");
     return el;
+  }
+
+  function showTyping(on) {
+    if (on && !typingEl) {
+      typingEl = document.createElement("div");
+      typingEl.className = "typing";
+      typingEl.setAttribute("aria-label", "Nora is thinking");
+      typingEl.append(document.createElement("i"), document.createElement("i"), document.createElement("i"));
+      const stick = nearBottom();
+      log.append(typingEl);
+      if (stick) log.scrollTop = log.scrollHeight;
+    } else if (!on && typingEl) {
+      typingEl.remove();
+      typingEl = null;
+    }
+  }
+
+  // Back to the latest message, when you've scrolled up to read.
+  const jump = $("jump");
+  function updateJump() {
+    const away = !nearBottom();
+    jump.hidden = !away;
+    if (!away) jump.classList.remove("new");
+  }
+  log.addEventListener("scroll", updateJump, { passive: true });
+  jump.onclick = () => log.scrollTo({ top: log.scrollHeight, behavior: reducedMotion.matches ? "auto" : "smooth" });
+
+  function dayLabel(d) {
+    const today = new Date();
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+    if (d.toDateString() === today.toDateString()) return "Today";
+    if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+    const sameYear = d.getFullYear() === today.getFullYear();
+    return d.toLocaleDateString([], sameYear ? { weekday: "short", month: "short", day: "numeric" }
+      : { year: "numeric", month: "short", day: "numeric" });
+  }
+
+  function dayDivider(d) {
+    const day = d.toDateString();
+    if (day === lastDay) return;
+    lastDay = day;
+    const el = document.createElement("div");
+    el.className = "divider";
+    el.textContent = dayLabel(d);
+    add(el);
   }
 
   function clock(ts) {
@@ -253,15 +327,23 @@
   }
 
   function addMsg(role, text, extra, ts) {
+    const when = ts ? new Date(ts) : new Date();
+    if (!isNaN(when)) dayDivider(when);
     const el = document.createElement("div");
     el.className = "msg " + role + (extra ? " " + extra : "");
-    const who = document.createElement("div");
+    const who = document.createElement("span");
     who.className = "who";
-    who.textContent = (role === "user" ? "you" : "nora") + " · " + clock(ts);
+    who.textContent = role === "user" ? "You: " : "Nora: ";
     const body = document.createElement("div");
     body.className = "text";
-    body.textContent = text;
-    el.append(who, body);
+    // She writes Markdown; you write plain text.
+    if (role === "user") body.textContent = text;
+    else body.replaceChildren(window.NoraMarkdown.render(text, { caret: extra === "streaming" }));
+    const time = document.createElement("time");
+    time.className = "when";
+    time.textContent = clock(ts);
+    if (!isNaN(when)) { time.dateTime = when.toISOString(); el.title = when.toLocaleString(); }
+    el.append(who, body, time);
     el.textEl = body;
     add(el);
     if (extra !== "history" && extra !== "streaming") followMessage(el);
@@ -299,17 +381,34 @@
       streamSize.disconnect();
       streamSize.observe(turn.bubble);
     }
-    const stick = nearBottom();
-    turn.bubble.textEl.textContent += text;
+    turn.raw += text;
     turn.gotToken = true;
-    if (stick) log.scrollTop = log.scrollHeight;
+    // Tokens can arrive in bursts; draw once per frame.
+    if (!turn.paint) {
+      const mine = turn;
+      turn.paint = requestAnimationFrame(() => {
+        mine.paint = 0;
+        if (!mine.bubble) return;
+        const stick = nearBottom();
+        mine.bubble.textEl.replaceChildren(window.NoraMarkdown.render(mine.raw, { caret: true }));
+        if (stick) log.scrollTop = log.scrollHeight;
+      });
+    }
+  }
+
+  function paintFinal(bubble, text) {
+    bubble.textEl.replaceChildren(window.NoraMarkdown.render(text));
+    bubble.classList.remove("streaming");
   }
 
   function finishReply(text) {
     streamSize.disconnect();
+    cancelAnimationFrame(turn.paint);
+    turn.paint = 0;
+    const stick = nearBottom();
     const bubble = turn.bubble || addMsg("nora", "");
-    bubble.textEl.textContent = text;
-    bubble.classList.remove("streaming");
+    paintFinal(bubble, text);
+    if (stick) log.scrollTop = log.scrollHeight;
     followMessage(bubble);
     turn.lastReply = bubble;
     turn.bubble = null;
@@ -339,7 +438,13 @@
   }
 
   function finishTurn(ev) {
-    if (turn.bubble) { turn.bubble.classList.remove("streaming"); turn.lastReply = turn.bubble; }
+    showTyping(false);
+    if (turn.bubble) {
+      // The stream ended without a final reply event: show what arrived, without the cursor.
+      cancelAnimationFrame(turn.paint);
+      paintFinal(turn.bubble, turn.raw);
+      turn.lastReply = turn.bubble;
+    }
     const meta = document.createElement("div");
     meta.className = "meta";
     const parts = [];
@@ -418,25 +523,26 @@
   function setActivity(text) { $("activity").textContent = text; }
   function setConn(up, text) {
     $("conn").classList.toggle("up", up);
+    $("conn").title = text;
     $("conn-text").textContent = text;
   }
 
-  // Fit the larger portrait even when the header is smaller than one native frame.
+  // The painted portrait fills its pane (CSS crops it to fit). The pixel avatars only look right at
+  // whole-number zoom, so they're sized to the largest whole multiple that fits, centred.
   const stage = $("stage");
   sprite.onResize = fitPortrait;
   function fitPortrait() {
-    const narrow = window.matchMedia("(max-width: 720px)").matches;
-    const style = getComputedStyle(stage);
-    const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
-    const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
     const canvas = sprite.canvas;
-    const w = canvas.width, h = canvas.height;
-    let scale = narrow
-      ? Math.min(112, window.innerHeight * 0.2) / h
-      : Math.min((stage.clientWidth - padX) / w, (stage.clientHeight - padY) / h, Math.max(3, 650 / w));
-    if (sprite.integerScale && scale >= 1) scale = Math.floor(scale);
-    canvas.style.width = Math.round(w * scale) + "px";
-    canvas.style.height = Math.round(h * scale) + "px";
+    if (sprite.integerScale) {
+      stage.dataset.fit = "pixel";
+      const w = canvas.width, h = canvas.height;
+      const scale = Math.max(1, Math.floor(Math.min(stage.clientWidth / w, stage.clientHeight / h)));
+      canvas.style.width = w * scale + "px";
+      canvas.style.height = h * scale + "px";
+    } else {
+      stage.dataset.fit = "cover";
+      canvas.style.width = canvas.style.height = "100%";
+    }
   }
   new ResizeObserver(fitPortrait).observe(stage);
   window.addEventListener("resize", fitPortrait);

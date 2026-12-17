@@ -100,16 +100,16 @@ Three ways in, same UI (`ui/`):
 
 What the window shows (styled in Night Relay, the Violet Relay theme from `violet-relay-factory/board/src/styles/tokens.css`):
 
-- **Portrait** (left), with three avatars to choose from. The button under the portrait (e.g. **After Hours ›**) switches to the next one, and Settings has the same choice. The window remembers it.
+- **Portrait** (left) is the backdrop of the whole window: it fades into the page, with her name and what she's doing as a caption over it, and the chat floats beside her. Three avatars to choose from. The chip next to her name (e.g. **After Hours ›**) switches to the next one, and Settings has the same choice. The window remembers it. What she's doing also sets the window's accent colour (violet idle, green running a tool, amber waiting for approval, red on an error): the activity dot, the glow behind her, the streaming cursor, the typing dots and the message box all take it.
   - **After Hours**: a painted portrait in her room at night. WebGL 2 animates her head, shoulders, ponytail and face. She notices you typing, glances toward new messages, and speaks in time with streamed text. Her earpiece and collar lights show what she's doing and GPU heat. If WebGL 2 isn't available, the Desk avatar shows instead.
-  - **Desk**: Night Relay pixel art of Nora at her desk (`ui/nora.png`). She looks down to think and glances at you when she needs approval.
+  - **Desk**: Night Relay pixel art of Nora at her desk (`ui/nora.png`), shown at whole-pixel zoom. She looks down to think and glances at you when she needs approval.
   - **Neon**: the small 80×100 sprite drawn in code (`ui/sprite-neon.js`), shown at whole-pixel zoom.
   
   All three follow the same states (thinking, talking, running a tool, waiting for approval, reflecting, asleep, error). After Hours and Desk respect reduced motion. `ui/avatar.js` switches between them and pauses the ones that aren't on screen. Open [the portrait preview](app/portrait.html) in a browser to try each avatar and state offline. Type in the preview and press Enter to play a simulated exchange. No messages leave the preview.
-- **Chat** (right): replies stream in; each has how long until the first word (mostly time queued behind the game bots on the shared 9B), total time, brain calls, and which memories went into the prompt. Tool runs are collapsible cards; approval requests have Allow/Deny buttons. `run_command` and `write_file` ask in the window; unanswered requests are denied after `server.approval_timeout_seconds`, and they're denied outright if no window is connected.
-- **Status bar** (bottom): connection, brain up/down, GPU temperature and load, number of long-term memories, settings.
+- **Chat** (right): your messages are plain text; her replies are rendered as Markdown (bold, italic, `code`, lists, quotes and fenced code blocks; no links or images, and raw HTML is shown as text). Three dots appear in the log while she's thinking about something you sent, day changes get a divider, hovering a message shows its time, and a button jumps back to the latest message when you've scrolled up. Replies stream in; each has how long until the first word (mostly time queued behind the game bots on the shared 9B), total time, brain calls, and which memories went into the prompt. Tool runs are collapsible cards; approval requests have Allow/Deny buttons. `run_command` and `write_file` ask in the window; unanswered requests are denied after `server.approval_timeout_seconds`, and they're denied outright if no window is connected.
+- **Status strip** (top right): a connection dot (with words only when something is wrong), brain up/down, GPU temperature and load, number of long-term memories, settings.
 
-Below 720px wide (a phone) the portrait moves to the top.
+Below 720px wide (a phone) the portrait becomes a header over the chat and the status strip only shows chips that need attention. Windows wider than about 1560px keep the portrait and chat together in the middle.
 
 The app's conversation is its own thread (`app` source), separate from the terminal's. Both count as you, and long-term memory is shared.
 

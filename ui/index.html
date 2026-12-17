@@ -14,7 +14,7 @@
       <div class="nameplate">
         <div class="nameplate-head">
           <div class="name">Nora</div>
-          <button id="avatar-next" class="icon" type="button" title="Try the next portrait">portrait ›</button>
+          <button id="avatar-next" class="icon switch" type="button" title="Try the next portrait">portrait ›</button>
         </div>
         <div id="activity" class="activity">connecting…</div>
       </div>
@@ -22,10 +22,17 @@
 
     <section class="chat">
       <div id="banner" class="banner" hidden></div>
-      <main id="log" class="log" aria-live="polite"></main>
+      <div class="logwrap">
+        <main id="log" class="log" aria-live="polite"></main>
+        <button id="jump" class="jump" type="button" title="Jump to the latest message" aria-label="Jump to the latest message" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+        </button>
+      </div>
       <form id="composer" class="composer">
-        <textarea id="input" rows="1" placeholder="Talk to Nora…" autocomplete="off"></textarea>
-        <button id="send" type="submit" title="Send (Enter)">Send</button>
+        <textarea id="input" rows="1" placeholder="Talk to Nora…" autocomplete="off" aria-label="Message Nora"></textarea>
+        <button id="send" type="submit" title="Send (Enter)" aria-label="Send">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
       </form>
     </section>
 
@@ -69,6 +76,7 @@
   <script src="sprite.js"></script>
   <script src="sprite-neon.js"></script>
   <script src="avatar.js"></script>
+  <script src="markdown.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
