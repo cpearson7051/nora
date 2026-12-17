@@ -14,6 +14,7 @@ Sends the same short conversations to the brain model several ways:
   W  warm      N with warm_brain.yaml: same prompt, but a warmer character description.
   T  sampling  N with character-chat sampling (CHAR_SAMPLING: higher temperature, min_p, DRY).
   S  warm+samp W with CHAR_SAMPLING.
+  X  wit       N with wit_brain.yaml: no 'one to three sentences', dry wit as the default.
 
 All conditions send Nora's tool schemas and the same seeds. Temperature 0.7 and the
 server's other sampling defaults, except T and S.
@@ -371,12 +372,15 @@ def main():
     ap.add_argument("--only", default="", help="comma-separated scenario ids")
     ap.add_argument("--conditions", default="A,B,C,D,N", help="comma-separated condition letters")
     ap.add_argument("--out", default="results", help="output file stem in this folder")
+    ap.add_argument("--max-tokens", type=int, default=600,
+                    help="reply cap when thinking is off (a runaway reply counts as a failure); thinking calls get 8192")
     args = ap.parse_args()
 
     old = load_old_template()
     template = PromptTemplate.from_yaml(ROOT / "prompts" / "brain.yaml")
     brain = Brain(client=None, template=template, owner="Chris")
     warm = Brain(client=None, template=PromptTemplate.from_yaml(HERE / "warm_brain.yaml"), owner="Chris")
+    wit = Brain(client=None, template=PromptTemplate.from_yaml(HERE / "wit_brain.yaml"), owner="Chris")
     nora_think = bool(template.think)
     all_conditions = [
         ("A current", lambda sc: build_current(sc, old)[0], True, None),
@@ -387,6 +391,7 @@ def main():
         ("W warm", lambda sc: build_nora(sc, warm), nora_think, None),
         ("T nora+sampling", lambda sc: build_nora(sc, brain), nora_think, CHAR_SAMPLING),
         ("S warm+sampling", lambda sc: build_nora(sc, warm), nora_think, CHAR_SAMPLING),
+        ("X wit", lambda sc: build_nora(sc, wit), nora_think, None),
     ]
     wanted = set(args.conditions.upper().split(","))
     conditions = [c for c in all_conditions if c[0][0] in wanted]
@@ -398,7 +403,8 @@ def main():
         for name, builder, think, sampling in conditions:
             msgs = builder(sc)
             for i in range(args.samples):
-                r = call(args.url, msgs, seed=1000 + i, think=think, max_tokens=8192, sampling=sampling)
+                r = call(args.url, msgs, seed=1000 + i, think=think,
+                         max_tokens=8192 if think else args.max_tokens, sampling=sampling)
                 r.update(scenario=sc["id"], condition=name, sample=i + 1, nora_route=route)
                 results.append(r)
                 print(f"{sc['id']:10} {name:16} #{i+1} {r['seconds']:5.1f}s "
