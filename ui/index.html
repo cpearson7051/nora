@@ -12,7 +12,10 @@
     <aside class="portrait">
       <div id="stage" class="stage"><canvas id="sprite" aria-label="Nora"></canvas></div>
       <div class="nameplate">
-        <div class="name">Nora</div>
+        <div class="nameplate-head">
+          <div class="name">Nora</div>
+          <button id="avatar-next" class="icon" type="button" title="Try the next portrait">portrait ›</button>
+        </div>
         <div id="activity" class="activity">connecting…</div>
       </div>
     </aside>
@@ -49,7 +52,9 @@
       <label>Token
         <input id="set-token" type="password" placeholder="from `nora token`" spellcheck="false">
       </label>
-      <label class="check"><input id="set-pixel" type="checkbox"> Use the pixel-art portrait</label>
+      <label>Portrait
+        <select id="set-avatar"></select>
+      </label>
       <label class="check"><input id="set-tools" type="checkbox"> Show tool output expanded</label>
       <p class="hint">On the Nora machine, <code>nora token</code> prints the address and token.</p>
       <div class="actions">
@@ -62,6 +67,8 @@
   <script src="after-hours-art.js"></script>
   <script src="after-hours.js"></script>
   <script src="sprite.js"></script>
+  <script src="sprite-neon.js"></script>
+  <script src="avatar.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

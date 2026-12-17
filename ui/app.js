@@ -26,7 +26,9 @@
   const serverUrl = () => (settings.url || (servedByNora ? location.origin : "")).trim().replace(/\/+$/, "");
 
   // ── State ─────────────────────────────────────────────────────────
-  const sprite = new window.NoraSprite($("sprite"), !!settings.pixel);
+  // The portrait, in whichever avatar was picked last. (settings.pixel is from the earlier
+  // on/off switch for the desk pixel art.)
+  const sprite = new window.NoraAvatar($("sprite"), settings.avatar || (settings.pixel ? "desk" : "after-hours"));
   const log = $("log");
   const input = $("input");
   let ws = null;
@@ -425,9 +427,10 @@
     const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
     const canvas = sprite.canvas;
     const w = canvas.width, h = canvas.height;
-    const scale = narrow
+    let scale = narrow
       ? Math.min(112, window.innerHeight * 0.2) / h
-      : Math.min((stage.clientWidth - padX) / w, (stage.clientHeight - padY) / h, 3);
+      : Math.min((stage.clientWidth - padX) / w, (stage.clientHeight - padY) / h, Math.max(3, 650 / w));
+    if (sprite.integerScale && scale >= 1) scale = Math.floor(scale);
     canvas.style.width = Math.round(w * scale) + "px";
     canvas.style.height = Math.round(h * scale) + "px";
   }
@@ -476,13 +479,30 @@
   });
   input.addEventListener("blur", () => sprite.typing(false));
 
+  // ── Avatar switcher ───────────────────────────────────────────────
+  const avatarButton = $("avatar-next");
+  for (const a of window.NoraAvatar.list) $("set-avatar").add(new Option(a.name + " · " + a.about, a.id));
+  function showAvatar() {
+    avatarButton.textContent = sprite.name + " ›";
+    avatarButton.title = "Portrait: " + sprite.name + ". Click to try the next one.";
+  }
+  function rememberAvatar() {
+    settings.avatar = sprite.id;
+    delete settings.pixel;
+    saveSettings();
+    showAvatar();
+  }
+  function useAvatar(id) { sprite.use(id); rememberAvatar(); }
+  avatarButton.onclick = () => { sprite.next(); rememberAvatar(); };
+  showAvatar();
+
   // ── Settings dialog ───────────────────────────────────────────────
   const dialog = $("settings");
   function openSettings() {
     $("set-url").value = settings.url || "";
     $("set-url").placeholder = servedByNora ? location.origin : "http://100.x.y.z:8790";
     $("set-token").value = settings.token || "";
-    $("set-pixel").checked = !!settings.pixel;
+    $("set-avatar").value = sprite.id;
     $("set-tools").checked = !!settings.showTools;
     if (!dialog.open) dialog.showModal();
   }
@@ -492,8 +512,7 @@
     const before = serverUrl() + "|" + settings.token;
     settings.url = $("set-url").value.trim();
     settings.token = $("set-token").value.trim();
-    settings.pixel = $("set-pixel").checked;
-    sprite.usePixel(settings.pixel);
+    if ($("set-avatar").value !== sprite.id) useAvatar($("set-avatar").value);
     settings.showTools = $("set-tools").checked;
     saveSettings();
     if (serverUrl() + "|" + settings.token !== before || !connected) reconnect();

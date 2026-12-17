@@ -42,7 +42,7 @@
 
   <!-- The chat page is the same ui/ that Nora serves to browsers, built into the exe. -->
   <ItemGroup>
-    <EmbeddedResource Include="..\ui\**\*" LogicalName="ui/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\ui\**\*" Exclude="..\ui\.gitattributes" LogicalName="ui/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

@@ -29,13 +29,15 @@
     <div class="stage"><canvas aria-label="Nora at her desk"></canvas></div>
     <input id="draft" placeholder="Type to get her attention…" aria-label="Try a typing reaction" autocomplete="off">
     <nav aria-label="Portrait state"></nav>
-    <footer><label><input id="pixel" type="checkbox"> Pixel art</label><label><input id="hot" type="checkbox"> Hot GPU</label><button id="cycle" aria-pressed="false">Play conversation</button></footer>
+    <footer><label>Avatar <select id="avatar"></select></label><label><input id="hot" type="checkbox"> Hot GPU</label><button id="cycle" aria-pressed="false">Play conversation</button></footer>
   </main>
   <script src="../ui/after-hours-art.js"></script>
   <script src="../ui/after-hours.js"></script>
   <script src="../ui/sprite.js"></script>
+  <script src="../ui/sprite-neon.js"></script>
+  <script src="../ui/avatar.js"></script>
   <script>
-    const sprite = new NoraSprite(document.querySelector("canvas"));
+    const sprite = new NoraAvatar(document.querySelector("canvas"), "after-hours");
     const cycle = document.querySelector("#cycle");
     const nav = document.querySelector("nav");
     const conversation = ["idle", "thinking", "tool", "approval", "thinking", "talking", "happy"];
@@ -79,9 +81,11 @@
     };
     document.querySelector("#hot").onchange = event => sprite.setHot(event.target.checked);
     const draft = document.querySelector("#draft");
-    document.querySelector("#pixel").onchange = event => {
-      sprite.usePixel(event.target.checked);
-      draft.hidden = event.target.checked;
+    const picker = document.querySelector("#avatar");
+    for (const a of NoraAvatar.list) picker.add(new Option(a.name, a.id));
+    picker.onchange = () => {
+      sprite.use(picker.value);
+      draft.hidden = picker.value !== "after-hours"; // only After Hours reacts to typing
     };
     draft.oninput = () => {
       stop();

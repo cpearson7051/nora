@@ -252,6 +252,17 @@
       this.tick();
     }
 
+    // The avatar switcher stops a portrait that isn't on screen.
+    pause() {
+      this.paused = true;
+      clearTimeout(this.timer);
+    }
+
+    resume() {
+      this.paused = false;
+      this.tick();
+    }
+
     typing(active) {
       this.typingUntil = active ? performance.now() + 1600 : 0;
     }
@@ -293,7 +304,7 @@
 
     tick() {
       clearTimeout(this.timer);
-      if (document.hidden || (this.canvas === this.pixel && !atlas.naturalWidth)) return;
+      if (this.paused || document.hidden || (this.canvas === this.pixel && !atlas.naturalWidth)) return;
       const now = performance.now();
       const flashing = now < this.flashUntil && this.state !== "offline";
       const state = flashing ? this.flashFace : this.state;
