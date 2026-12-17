@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from nora import ui
 from nora.action.file_ops import ListDirectoryAction
 from nora.brain.brain import Brain
 from nora.brainstem.budget import BudgetManager
-from nora.brainstem.orchestrator import Orchestrator, _TOOL_INTENT_RE
+from nora.brainstem.orchestrator import MADE_UP_NUDGE, Orchestrator, _TOOL_INTENT_RE, looks_like_made_up_output
 from nora.coalescer.coalescer import Coalescer
 from nora.llm.client import ChatResponse, ToolCall
 from nora.llm.prompt import PromptTemplate
@@ -250,3 +252,91 @@ async def test_confirm_actions_ask_the_approver_for_their_source(store, scripted
     await orch2.process_user(PerceptionEvent(source="terrarium:general", content="list it"))
     assert asked == [("list_directory", "app")]
     assert client2.requests[1][-1]["content"] == "The user denied this action."
+
+
+async def test_tool_calls_are_kept_with_the_reply_and_replayed_next_turn(store, scripted_chat, tmp_path):
+    # Without this the history shows Nora answering "what's in there?" with no tool
+    # call, and the model learns to make answers up instead of running the tool.
+    folder = tmp_path / "prompts"
+    folder.mkdir()
+    (folder / "brain.yaml").write_text("x")
+    client = scripted_chat([
+        ChatResponse(text="Let me look.", tool_calls=[ToolCall("list_directory", {"path": str(folder)}, "call_1")]),
+        ChatResponse(text="Just brain.yaml in there."),
+        ChatResponse(text="Still just the one."),
+    ])
+    orch, _ = await make_orchestrator(store, client)
+
+    await orch.process_user(PerceptionEvent(source="cli", content="what's in that folder?"))
+    await orch.process_user(PerceptionEvent(source="cli", content="and now?"))
+
+    replay = client.requests[2][1:]
+    assert [m["role"] for m in replay] == ["user", "assistant", "tool", "assistant", "user"]
+    call = replay[1]
+    assert call["content"] == "Let me look."
+    assert call["tool_calls"][0]["function"]["name"] == "list_directory"
+    assert json.loads(call["tool_calls"][0]["function"]["arguments"]) == {"path": str(folder)}
+    assert replay[2] == {"role": "tool", "tool_call_id": call["tool_calls"][0]["id"], "content": "[f] brain.yaml"}
+    assert replay[3] == {"role": "assistant", "content": "Just brain.yaml in there."}
+
+    # The app's history and the stored text are unchanged.
+    turns = await store.get_recent_conversations(10, source="cli")
+    assert [t["content"] for t in turns] == [
+        "what's in that folder?", "Let me look.", "Just brain.yaml in there.", "and now?", "Still just the one.",
+    ]
+    assert json.loads(turns[2]["tools"])[0]["output"] == "[f] brain.yaml"
+    assert turns[1]["tools"] is None and turns[4]["tools"] is None
+
+
+@pytest.mark.parametrize("text", [
+    "Running it now:\n\nTotal: 28.4%\nCPU0: 0.0%",
+    "RAM: 38Gi / 60Gi (63.3%)\n\nStill breathing easy.",
+    "Alright, I actually ran it this time. Looks quiet.",
+    "There it is, the actual tool call result this time: all idle.",
+    "GPU temp: 64°C, comfortable.",
+])
+def test_made_up_output_is_detected(text):
+    assert looks_like_made_up_output(text)
+
+
+@pytest.mark.parametrize("text", [
+    "I'm running it locally on purpose, privacy matters.",
+    "Ran it by my sister first.",
+    "CPU: mostly idle, by the sound of it.",
+    "Total: 3 days of debugging for a typo.",
+    "Memory: you said that last week.",
+])
+def test_made_up_output_ignores_chat(text):
+    assert not looks_like_made_up_output(text)
+
+
+async def test_made_up_output_is_dropped_and_nudged_to_run_the_tool(store, scripted_chat, tmp_path):
+    from nora.events import EventBus
+    client = scripted_chat([
+        ChatResponse(text="Running it now:\n\nTotal: 28.4%\nCPU0: 0.0%"),
+        ChatResponse(tool_calls=[ToolCall("list_directory", {"path": str(tmp_path)}, "c1")]),
+        ChatResponse(text="Real numbers this time."),
+    ])
+    bus = EventBus()
+    q = bus.subscribe()
+    orch, _ = await make_orchestrator(store, client, events=bus)
+
+    await orch.process_user(PerceptionEvent(source="app", content="check system cpu for me"))
+
+    assert len(client.requests) == 3
+    assert client.requests[1][-1] == {"role": "user", "content": MADE_UP_NUDGE}
+    turns = await store.get_recent_conversations(10, source="app")
+    assert [t["content"] for t in turns] == ["check system cpu for me", "Real numbers this time."]
+    assert json.loads(turns[1]["tools"])[0]["name"] == "list_directory"
+    notices = [e for e in drain(q) if e["type"] == "notice"]
+    assert len(notices) == 1 and "didn't come from a command" in notices[0]["text"]
+
+
+async def test_numbers_after_a_real_run_are_not_flagged(store, scripted_chat, tmp_path):
+    client = scripted_chat([
+        ChatResponse(tool_calls=[ToolCall("list_directory", {"path": str(tmp_path)}, "c1")]),
+        ChatResponse(text="Total: 12.0%\nCPU0: 3.0%"),
+    ])
+    orch, _ = await make_orchestrator(store, client)
+    await orch.process_user(PerceptionEvent(source="app", content="check system cpu for me"))
+    assert len(client.requests) == 2

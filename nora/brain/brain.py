@@ -235,17 +235,32 @@ def strip_tool_call_tags(text: str) -> str:
 
 
 def normalize_turns(turns: list[dict]) -> list[dict]:
-    """Merge consecutive same-role turns and drop empty ones, so the history
-    alternates user/assistant and starts with a user turn."""
+    """Merge consecutive same-role text turns and drop empty ones, so the history
+    alternates user/assistant and starts with a user turn. Past tool calls stay as
+    an assistant tool-call message followed by its tool results; text Nora said
+    just before the call becomes that message's content."""
     out: list[dict] = []
     for t in turns:
-        content = (t.get("content") or "").strip()
-        if not content or t.get("role") not in ("user", "assistant"):
+        role = t.get("role")
+        if role == "tool":
+            if out and (out[-1].get("tool_calls") or out[-1]["role"] == "tool"):
+                out.append({"role": "tool", "tool_call_id": t.get("tool_call_id", ""), "content": t.get("content") or ""})
             continue
-        if out and out[-1]["role"] == t["role"]:
+        if role not in ("user", "assistant"):
+            continue
+        content = (t.get("content") or "").strip()
+        if role == "assistant" and t.get("tool_calls"):
+            msg = {"role": "assistant", "content": content, "tool_calls": t["tool_calls"]}
+            if not content and out and out[-1]["role"] == "assistant" and not out[-1].get("tool_calls"):
+                msg["content"] = out.pop()["content"]
+            out.append(msg)
+            continue
+        if not content:
+            continue
+        if out and out[-1]["role"] == role and not out[-1].get("tool_calls"):
             out[-1]["content"] += "\n" + content
         else:
-            out.append({"role": t["role"], "content": content})
+            out.append({"role": role, "content": content})
     while out and out[0]["role"] != "user":
         out.pop(0)
     return out

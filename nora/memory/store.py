@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS conversations (
     role TEXT NOT NULL,           -- 'user' or 'assistant'
     content TEXT NOT NULL,
     source TEXT DEFAULT 'cli',    -- input source
-    timestamp TEXT NOT NULL
+    timestamp TEXT NOT NULL,
+    tools TEXT                    -- JSON list of tool calls that produced this reply, or NULL
 );
 
 CREATE TABLE IF NOT EXISTS longterm_memories (
@@ -87,6 +88,9 @@ class MemoryStore:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA foreign_keys = ON")
         await self._db.executescript(SCHEMA)
+        columns = {r[1] for r in await (await self._db.execute("PRAGMA table_info(conversations)")).fetchall()}
+        if "tools" not in columns:  # databases from before tool calls were kept with replies
+            await self._db.execute("ALTER TABLE conversations ADD COLUMN tools TEXT")
         # Index any memories written before the keyword index existed.
         await self._db.execute("INSERT INTO longterm_fts(longterm_fts) VALUES ('rebuild')")
         await self._db.commit()
@@ -100,14 +104,22 @@ class MemoryStore:
 
     # --- Conversations ---
 
-    async def add_conversation(self, role: str, content: str, source: str = "cli") -> int:
+    async def add_conversation(self, role: str, content: str, source: str = "cli", tools: str | None = None) -> int:
         now = datetime.now(timezone.utc).isoformat()
         cursor = await self.db.execute(
-            "INSERT INTO conversations (role, content, source, timestamp) VALUES (?, ?, ?, ?)",
-            (role, content, source, now),
+            "INSERT INTO conversations (role, content, source, timestamp, tools) VALUES (?, ?, ?, ?, ?)",
+            (role, content, source, now, tools),
         )
         await self.db.commit()
         return cursor.lastrowid
+
+    async def delete_conversation(self, conversation_id: int):
+        await self.db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+        await self.db.commit()
+
+    async def set_conversation_tools(self, conversation_id: int, tools: str | None):
+        await self.db.execute("UPDATE conversations SET tools = ? WHERE id = ?", (tools, conversation_id))
+        await self.db.commit()
 
     async def get_recent_conversations(
         self, limit: int = 20, source: str | None = None,

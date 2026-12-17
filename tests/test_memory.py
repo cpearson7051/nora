@@ -172,3 +172,34 @@ async def test_no_candidates_skips_verification_call(store, scripted_chat):
 def test_parse_verdicts_formats():
     text = "1: SUPPORTED: ok\n2. **UNSUPPORTED** - guess\n(3) supported\n4 - fact: x — UNSUPPORTED\nnoise SUPPORTED"
     assert parse_verdicts(text) == {1: True, 2: False, 3: True, 4: False}
+
+
+async def test_old_database_gets_the_tools_column(tmp_path):
+    import sqlite3
+    from nora.memory.store import MemoryStore
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, "
+               "content TEXT NOT NULL, source TEXT DEFAULT 'cli', timestamp TEXT NOT NULL)")
+    db.execute("INSERT INTO conversations (role, content, source, timestamp) VALUES ('user', 'hi', 'app', 't')")
+    db.commit()
+    db.close()
+    store = MemoryStore(path)
+    await store.initialize()
+    try:
+        rows = await store.get_recent_conversations(5)
+        assert rows[0]["content"] == "hi" and rows[0]["tools"] is None
+        await store.add_conversation("assistant", "hello", "app")
+    finally:
+        await store.close()
+
+
+async def test_attached_tool_output_is_shortened_for_history(store):
+    from nora.memory.recent import HISTORY_TOOL_OUTPUT_CHARS, RecentMemory
+    recent = RecentMemory(store, 10)
+    await recent.add("user", "show me the log", "app")
+    reply = await recent.add("assistant", "Mostly heartbeats.", "app")
+    await recent.attach_tools(reply, [{"name": "run_command", "arguments": {"command": "cat x.log"}, "output": "y" * 5000}])
+    turns = await recent.get_turns(source="app")
+    assert [t["role"] for t in turns] == ["user", "assistant", "tool", "assistant"]
+    assert len(turns[2]["content"]) < HISTORY_TOOL_OUTPUT_CHARS + 20 and turns[2]["content"].endswith("(cut)")

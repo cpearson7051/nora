@@ -41,6 +41,31 @@ TOOL_NUDGE = (
     "Call the tool now instead of describing it."
 )
 
+# Detects a reply that gives results as if a command ran when no tool ran this turn:
+# "Running it now: Total: 28.4% …". Models copy earlier answers from the history, so a
+# made-up one tends to repeat (and repeat its numbers). Checked against 400 chat replies
+# from the A/B runs with no false alarms.
+_OUTPUT_LINE_RE = re.compile(
+    r"^\s*[%*-]?\s*(?:total|cpu\s?\d*|%cpu\d*|ram|mem(?:ory)?|swap|gpu\s?\d*|vram|load(?: average)?|disk|uptime"
+    r"|temp(?:erature)?)(?:\s+\w+)?\s*[:=]\s*[\d.]+\s*(?:%|[GMK]i?B?|°C|C\b|/)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_RAN_CLAIM_RE = re.compile(
+    r"\b(?:ran it(?! by)|running (?:it|the command|that)(?: (?:now|again))?(?=\s*[:.!—-]|\s*$)"
+    r"|i ran (?:it|the|that)|i(?:'ve| have) (?:run|executed) (?:it|the|that)|i (?:just )?executed"
+    r"|here'?s the (?:real |actual )?(?:output|result)|(?:actual |the )?tool call result|fresh numbers|real numbers from)\b",
+    re.IGNORECASE,
+)
+
+MADE_UP_NUDGE = (
+    "(system) Nothing ran: you gave results without calling a tool. "
+    "Call the tool now and answer from its output."
+)
+
+
+def looks_like_made_up_output(text: str) -> bool:
+    return bool(_RAN_CLAIM_RE.search(text) or _OUTPUT_LINE_RE.search(text))
+
 
 class Orchestrator:
     """Main pipeline: context → brain (one call per step) → actions → loop."""
@@ -77,6 +102,9 @@ class Orchestrator:
         self.last_activity = time.monotonic()
         self._model_calls = 0
         self._first_token_at: float | None = None
+        # Tool calls made while answering the current message, saved with its reply.
+        self._turn_tools: list[dict] = []
+        self._turn_reply_id: int | None = None
 
     def _emit(self, type: str, **data):
         if self.events:
@@ -101,6 +129,8 @@ class Orchestrator:
 
         self.working.start_task(event.content)
         self.budget.start()
+        self._turn_tools = []
+        self._turn_reply_id = None
 
         try:
             sections, history = await self.coalescer.gather(
@@ -122,6 +152,8 @@ class Orchestrator:
 
             convo = self.brain.start(sections, history, event.content)
             await self._run_loop(convo, ui.nora_prefix)
+            if self._turn_tools and self._turn_reply_id is not None:
+                await self.recent.attach_tools(self._turn_reply_id, self._turn_tools)
 
         except Exception as e:
             logger.error("Pipeline error: %s", e, exc_info=True)
@@ -157,15 +189,23 @@ class Orchestrator:
 
             needs_loop = await self._execute_actions(actions, convo)
 
-            nudge = (
+            text_only = (
                 not needs_loop
                 and not nudged
                 and response is not None
                 and response.text
                 and not response.tool_calls
-                and _TOOL_INTENT_RE.search(response.text)
             )
-            if nudge:
+            if text_only and not self._turn_tools and looks_like_made_up_output(response.text):
+                logger.info("Reply gave results with no tool run; dropping it from history and nudging once")
+                if self._turn_reply_id is not None:
+                    await self.recent.forget(self._turn_reply_id)
+                    self._turn_reply_id = None
+                self._emit("notice", source=self._source, severity=1,
+                           text="Those numbers didn't come from a command. Asking Nora to actually run it.")
+                convo.add_user(MADE_UP_NUDGE)
+                nudged = True
+            elif text_only and _TOOL_INTENT_RE.search(response.text):
                 logger.info("Reply announced a tool action without calling one; nudging once")
                 convo.add_user(TOOL_NUDGE)
                 nudged = True
@@ -257,11 +297,12 @@ class Orchestrator:
             convo.add_tool_result(action.call_id, output)
             outputs[action.call_id] = output
             needs_loop = needs_loop or loop
+            self._turn_tools.append({"name": action.action, "arguments": action.raw_args, "output": output})
 
         for action in actions:
             if action.action == "_streamed_respond":
                 # Already shown on the console; store it and send it to external platforms.
-                await self.recent.add("assistant", action.content, self._source)
+                self._turn_reply_id = await self.recent.add("assistant", action.content, self._source)
                 await self.router.send(self._source, action.content)
                 self._emit("reply", source=self._source, text=action.content)
                 continue

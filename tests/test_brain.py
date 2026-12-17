@@ -99,3 +99,21 @@ async def test_stream_falls_back_to_text_tool_calls(scripted_chat):
     actions, _ = await brain.stream(convo)
     assert actions[0].action == "read_file" and actions[0].path == "x.py" and actions[0].call_id
     assert actions[1].content == "Checking."
+
+
+def test_normalize_turns_keeps_past_tool_calls_in_order():
+    call = {"id": "past7_0", "type": "function", "function": {"name": "run_command", "arguments": '{"command": "free -h"}'}}
+    turns = [
+        {"role": "tool", "tool_call_id": "orphan", "content": "no call before me"},
+        {"role": "user", "content": "check the ram"},
+        {"role": "assistant", "content": "On it."},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "past7_0", "content": "Mem: 38Gi / 60Gi"},
+        {"role": "assistant", "content": "38 of 60. Breathing easy."},
+    ]
+    assert normalize_turns(turns) == [
+        {"role": "user", "content": "check the ram"},
+        {"role": "assistant", "content": "On it.", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "past7_0", "content": "Mem: 38Gi / 60Gi"},
+        {"role": "assistant", "content": "38 of 60. Breathing easy."},
+    ]
