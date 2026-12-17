@@ -1,12 +1,14 @@
 // Nora chat window: one WebSocket to Nora's server for messages and live events.
-// Runs in the Tauri app, or in a browser when Nora serves this page herself.
+// Runs in the desktop apps (app/ is Tauri, app-dotnet/ is .NET), or in a browser when Nora serves
+// this page herself.
 (function () {
   "use strict";
 
   const $ = (id) => document.getElementById(id);
   const tauri = window.__TAURI__;
   const inTauri = !!tauri || location.protocol === "tauri:" || location.hostname === "tauri.localhost";
-  const servedByNora = !inTauri && /^https?:$/.test(location.protocol);
+  const host = window.noraHost || null; // set by the .NET app before the page loads
+  const servedByNora = !inTauri && !host && /^https?:$/.test(location.protocol);
 
   // ── Settings (kept in this window's local storage) ───────────────
   const SETTINGS_KEY = "nora.settings";
@@ -463,7 +465,7 @@
   });
 
   // ── Keep on top (desktop app only) ────────────────────────────────
-  const appWindow = tauri && tauri.window && tauri.window.getCurrentWindow ? tauri.window.getCurrentWindow() : null;
+  const appWindow = tauri && tauri.window && tauri.window.getCurrentWindow ? tauri.window.getCurrentWindow() : host;
   if (appWindow) {
     const pin = $("pin");
     pin.hidden = false;

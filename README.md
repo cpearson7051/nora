@@ -92,10 +92,11 @@ Nora can run without a terminal and be talked to from a chat window instead:
 
 `nora serve` starts a small server (`server:` in the config): one WebSocket at `/api/ws` carries your messages, her streamed replies and live events (what she's doing, tools she ran, memories she used, approval requests, brain and GPU status). Every connection needs the token from `data/app-token`. With `"tailscale"` in `server.listen`, other devices on your tailnet can connect.
 
-Two ways in, same UI (`ui/`):
+Three ways in, same UI (`ui/`):
 
 - **Browser**: open the link `nora token` prints (`http://<address>:8790/#token=…`). Works on a phone too.
-- **Desktop app**: `app/` is a Tauri 2 shell around `ui/`. See [app/README.md](app/README.md) for building it on Windows.
+- **Windows app (.NET 10)**: `app-dotnet/` is a WinForms + WebView2 window with `ui/` built in. `dotnet publish -c Release` makes a single `Nora.exe`. See [app-dotnet/README.md](app-dotnet/README.md).
+- **Desktop app (Tauri)**: `app/` is a Tauri 2 shell around `ui/`, for Windows and possibly Linux and macOS. See [app/README.md](app/README.md).
 
 What the window shows (styled in Night Relay, the Violet Relay theme from `violet-relay-factory/board/src/styles/tokens.css`):
 
@@ -149,6 +150,7 @@ prompts/
 experiments/chat_ab/         # Prompt-layout comparison harness and results
 ui/                          # Chat window (HTML/CSS/JS, no build step) and the pixel sprite
 app/                         # Tauri 2 desktop shell around ui/
+app-dotnet/                  # .NET 10 WinForms + WebView2 Windows app around ui/
 ops/
 ├── nora/                    # systemd user service for `nora serve`
 └── gpu-watchdog/            # Stops the shared LLM server when the GPU runs hot
