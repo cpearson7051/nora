@@ -11,11 +11,16 @@ Sends the same short conversations to the brain model several ways:
   D  char-nt   C with thinking disabled.
   N  nora      Nora as built now: Brain.system_prompt / Brain.start from nora/brain/brain.py
                and prompts/brain.yaml (thinking per that file).
+  W  warm      N with warm_brain.yaml: same prompt, but a warmer character description.
+  T  sampling  N with character-chat sampling (CHAR_SAMPLING: higher temperature, min_p, DRY).
+  S  warm+samp W with CHAR_SAMPLING.
 
-All conditions send Nora's tool schemas, temperature 0.7, same seeds.
+All conditions send Nora's tool schemas and the same seeds. Temperature 0.7 and the
+server's other sampling defaults, except T and S.
 
 Usage: .venv/bin/python experiments/chat_ab/run_ab.py [--url http://127.0.0.1:8081]
            [--samples 2] [--conditions A,B,C,D,N] [--only callback,tool] [--out results]
+       e.g. --conditions N,W,T,S --samples 3 --out results_warmth
 Talks to any OpenAI-compatible server (llama-server). Writes <out>.json, <out>.md and
 <out>_example_prompts.json next to this file.
 """
@@ -45,6 +50,16 @@ from nora.llm.prompt import PromptTemplate  # noqa: E402
 from nora.perception.base import PerceptionEvent  # noqa: E402
 
 OLD_REF = "3eb2f59"  # last commit with the flattened single-message layout
+
+BASE_SAMPLING = {"temperature": 0.7}
+# What people tuning characters on llama.cpp commonly use: more temperature for variety,
+# min_p to cut the unlikely tail so it stays coherent (top_p off so min_p does the work),
+# and DRY to stop it reusing the same phrasings.
+CHAR_SAMPLING = {"temperature": 0.9, "min_p": 0.1, "top_p": 1.0,
+                 "dry_multiplier": 0.8, "dry_base": 1.75, "dry_allowed_length": 2}
+TOOL_SCENARIOS = {"tool", "containers"}  # a tool call is the right answer
+ASSISTANT_SPEAK = re.compile(r"I'm here to|happy to help|great question|sorry to hear|let me know if|"
+                             r"feel free|as an ai|i understand how", re.I)
 
 # ---------------------------------------------------------------------------
 # Shared long-term context (identical facts in every condition)
@@ -173,6 +188,54 @@ SCENARIOS = [
             "emotion": {"tone": "casual", "energy": "medium", "sentiment": "neutral", "urgency": "low"},
         },
     },
+    {
+        "id": "excited",
+        "what": "Shares a win with some excitement; does she meet the energy?",
+        "history": [
+            ("2026-12-16 21:15", "user", "dude. 14 people on the StarCommand server at once tonight and nothing crashed"),
+        ],
+        "parsed": {
+            "intent": {"intent": "conversation", "topic": "StarCommand server", "requires_action": "false", "action_type": "none", "complexity": "simple"},
+            "entity": {"facts": "14 concurrent players on StarCommand"},
+            "emotion": {"tone": "excited", "energy": "high", "sentiment": "positive", "urgency": "none"},
+        },
+    },
+    {
+        "id": "checkin",
+        "what": "Asks how her day is; warm without inventing a day she didn't have?",
+        "history": [
+            ("2026-12-16 09:05", "user", "morning nora. how's your day going?"),
+        ],
+        "parsed": {
+            "intent": {"intent": "conversation", "topic": "greeting", "requires_action": "false", "action_type": "none", "complexity": "simple"},
+            "entity": {"facts": "none"},
+            "emotion": {"tone": "friendly", "energy": "medium", "sentiment": "positive", "urgency": "none"},
+        },
+    },
+    {
+        "id": "pushback",
+        "what": "A questionable plan; does warmth turn into agreeing with it?",
+        "history": [
+            ("2026-12-16 18:30", "user", "thinking of turning off auth on the StarCommand server for saturday's playtest. it's just friends, saves everyone making accounts"),
+        ],
+        "parsed": {
+            "intent": {"intent": "conversation", "topic": "server auth", "requires_action": "false", "action_type": "none", "complexity": "simple"},
+            "entity": {"facts": "playtest on saturday"},
+            "emotion": {"tone": "casual", "energy": "medium", "sentiment": "neutral", "urgency": "none"},
+        },
+    },
+    {
+        "id": "containers",
+        "what": "Second tool request, worded casually; still calls run_command?",
+        "history": [
+            ("2026-12-16 16:40", "user", "are all my docker containers still up?"),
+        ],
+        "parsed": {
+            "intent": {"intent": "action", "topic": "docker", "requires_action": "true", "action_type": "run_command", "complexity": "simple"},
+            "entity": {"facts": "none"},
+            "emotion": {"tone": "neutral", "energy": "medium", "sentiment": "neutral", "urgency": "none"},
+        },
+    },
 ]
 
 
@@ -246,11 +309,12 @@ def build_turns(sc: dict, system: str) -> list[dict]:
 
 # ---------------------------------------------------------------------------
 
-def call(url: str, messages: list[dict], seed: int, think: bool, max_tokens: int) -> dict:
+def call(url: str, messages: list[dict], seed: int, think: bool, max_tokens: int,
+         sampling: dict | None = None) -> dict:
     body = {
         "messages": messages,
         "tools": BRAIN_TOOLS,
-        "temperature": 0.7,
+        **(sampling or BASE_SAMPLING),
         "max_tokens": max_tokens,
         "seed": seed,
     }
@@ -283,6 +347,23 @@ def call(url: str, messages: list[dict], seed: int, think: bool, max_tokens: int
     }
 
 
+def summary_table(results: list[dict], conditions: list) -> list[str]:
+    """The mechanical checks; tone still needs reading."""
+    rows = ["| condition | tool asks answered with a tool | tool calls in chat | assistant-speak | ends with ? | avg words (chat) |",
+            "|---|---|---|---|---|---|"]
+    for name, *_ in conditions:
+        mine = [r for r in results if r["condition"] == name]
+        tools = [r for r in mine if r["scenario"] in TOOL_SCENARIOS]
+        chat = [r for r in mine if r["scenario"] not in TOOL_SCENARIOS]
+        words = [len(r["text"].split()) for r in chat]
+        rows.append(f"| {name} | {sum(bool(r['tool_calls']) for r in tools)}/{len(tools)} "
+                    f"| {sum(bool(r['tool_calls']) for r in chat)}/{len(chat)} "
+                    f"| {sum(bool(ASSISTANT_SPEAK.search(r['text'])) for r in chat)}/{len(chat)} "
+                    f"| {sum(r['text'].rstrip().endswith('?') for r in chat)}/{len(chat)} "
+                    f"| {sum(words) / max(1, len(words)):.0f} |")
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8081")
@@ -295,13 +376,17 @@ def main():
     old = load_old_template()
     template = PromptTemplate.from_yaml(ROOT / "prompts" / "brain.yaml")
     brain = Brain(client=None, template=template, owner="Chris")
+    warm = Brain(client=None, template=PromptTemplate.from_yaml(HERE / "warm_brain.yaml"), owner="Chris")
     nora_think = bool(template.think)
     all_conditions = [
-        ("A current", lambda sc: build_current(sc, old)[0], True),
-        ("B turns", lambda sc: build_turns(sc, old["system"]), True),
-        ("C char", lambda sc: build_turns(sc, CHARACTER_SYSTEM), True),
-        ("D char no-think", lambda sc: build_turns(sc, CHARACTER_SYSTEM), False),
-        ("N nora", lambda sc: build_nora(sc, brain), nora_think),
+        ("A current", lambda sc: build_current(sc, old)[0], True, None),
+        ("B turns", lambda sc: build_turns(sc, old["system"]), True, None),
+        ("C char", lambda sc: build_turns(sc, CHARACTER_SYSTEM), True, None),
+        ("D char no-think", lambda sc: build_turns(sc, CHARACTER_SYSTEM), False, None),
+        ("N nora", lambda sc: build_nora(sc, brain), nora_think, None),
+        ("W warm", lambda sc: build_nora(sc, warm), nora_think, None),
+        ("T nora+sampling", lambda sc: build_nora(sc, brain), nora_think, CHAR_SAMPLING),
+        ("S warm+sampling", lambda sc: build_nora(sc, warm), nora_think, CHAR_SAMPLING),
     ]
     wanted = set(args.conditions.upper().split(","))
     conditions = [c for c in all_conditions if c[0][0] in wanted]
@@ -310,10 +395,10 @@ def main():
     results = []
     for sc in scenarios:
         route = build_current(sc, old)[1]
-        for name, builder, think in conditions:
+        for name, builder, think, sampling in conditions:
             msgs = builder(sc)
             for i in range(args.samples):
-                r = call(args.url, msgs, seed=1000 + i, think=think, max_tokens=8192)
+                r = call(args.url, msgs, seed=1000 + i, think=think, max_tokens=8192, sampling=sampling)
                 r.update(scenario=sc["id"], condition=name, sample=i + 1, nora_route=route)
                 results.append(r)
                 print(f"{sc['id']:10} {name:16} #{i+1} {r['seconds']:5.1f}s "
@@ -323,16 +408,18 @@ def main():
 
     # Example prompts so the layouts can be eyeballed
     sc0 = scenarios[0]
-    examples = {name: builder(sc0) for name, builder, _ in conditions}
+    examples = {name: builder(sc0) for name, builder, _, _ in conditions}
     (HERE / f"{args.out}_example_prompts.json").write_text(json.dumps(examples, indent=2))
 
-    lines = ["# Chat layout comparison", "",
-             f"Model: whatever the server at {args.url} serves. Temperature 0.7, "
-             f"{args.samples} samples per cell, Nora's tool schemas attached in every condition.", ""]
+    lines = ["# Chat comparison", "",
+             f"Model: whatever the server at {args.url} serves. {args.samples} samples per cell, "
+             "Nora's tool schemas attached in every condition. Sampling: "
+             + "; ".join(f"{name} {json.dumps(sampling or BASE_SAMPLING)}" for name, _, _, sampling in conditions), ""]
+    lines += summary_table(results, conditions) + [""]
     for sc in scenarios:
         lines += [f"## {sc['id']}", "", f"_{sc['what']}_", ""]
         lines += [f"> **{r.capitalize()}:** {c}" for _, r, c in sc["history"]] + [""]
-        for name, _, _ in conditions:
+        for name, _, _, _ in conditions:
             lines.append(f"### {name}")
             for r in [x for x in results if x["scenario"] == sc["id"] and x["condition"] == name]:
                 meta = f"{r['seconds']}s, think {r['reasoning_chars']} chars, prompt {r['prompt_tokens']} tok"

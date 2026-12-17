@@ -22,6 +22,11 @@ from nora.perception.base import PerceptionEvent
     "I'll read config.yaml for you",
     "let me look at the logs real quick",
     "I'll list what's in nora/brain",
+    # The two misses from experiments/chat_ab/results_warmth.md
+    "Let me check which containers you have running and if they're all still up.",
+    "Let me check which containers are running for you.",
+    "I'll check the GPU temperature.",
+    "let me look at the docker status",
 ])
 def test_nudge_fires_on_announced_file_actions(text):
     assert _TOOL_INTENT_RE.search(text)
@@ -33,6 +38,7 @@ def test_nudge_fires_on_announced_file_actions(text):
     "That sounds rough. I'll look forward to hearing how it goes.",
     "Let me think about that... honestly I'll get back to you.",
     "Sleep tight, I'll be here if the server decides to wake up again.",
+    "Hope the GPU holds up at the playtest, I'll be here.",
 ])
 def test_nudge_ignores_ordinary_chat(text):
     assert not _TOOL_INTENT_RE.search(text)

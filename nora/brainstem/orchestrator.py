@@ -29,7 +29,8 @@ logger = logging.getLogger(__name__)
 _TOOL_INTENT_RE = re.compile(
     r"\b(?:let me|i'?ll|i will)\s+(?:check|look (?:at|in|through|into)|list|read|open|run|search|grep|cat)\b"
     r"[^.!?\n]{0,60}?"
-    r"(?:\b(?:files?|folders?|director(?:y|ies)|dir|repo(?:sitory)?|logs?|config|command|path|contents)\b"
+    r"(?:\b(?:files?|folders?|director(?:y|ies)|dir|repo(?:sitory)?|logs?|config|command|path|contents"
+    r"|containers?|docker|process(?:es)?|services?|status|disks?|gpu|ports?)\b"
     r"|\S+/\S*"
     r"|\b[\w-]+\.(?:py|ya?ml|json|md|txt|toml|log|sh|cfg|ini|conf)\b)",
     re.IGNORECASE,
