@@ -12,7 +12,10 @@
     h1, output { margin: 0; font-size: .75rem; font-weight: normal; letter-spacing: .17em; text-transform: uppercase; }
     output { color: var(--vrf-opus, #a99bf5); }
     .stage { padding: 0; }
-    canvas { width: 100%; max-width: 434px; height: auto; }
+    canvas { width: 100%; max-width: min(434px, max(260px, calc(80dvh - 220px))); height: auto; }
+    .stage { margin: auto; }
+    #draft { width: 100%; font: inherit; margin-top: 12px; color: var(--vrf-text); background: var(--vrf-ink-0); border: 1px solid var(--vrf-line-strong); padding: 9px; }
+    footer { flex-wrap: wrap; row-gap: .5rem; }
     nav { margin: 1rem 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(95px, 1fr)); gap: .4rem; }
     button { padding-inline: .25rem; font-size: .75rem; text-transform: capitalize; }
     button[aria-pressed="true"] { background: var(--vrf-violet-soft); border-color: var(--vrf-violet); color: #d0bcff; }
@@ -24,9 +27,12 @@
   <main>
     <header><h1>Nora / Night Relay</h1><output>idle</output></header>
     <div class="stage"><canvas aria-label="Nora at her desk"></canvas></div>
+    <input id="draft" placeholder="Type to get her attention…" aria-label="Try a typing reaction" autocomplete="off">
     <nav aria-label="Portrait state"></nav>
-    <footer><label><input type="checkbox"> Hot GPU</label><button id="cycle" aria-pressed="false">Play conversation</button></footer>
+    <footer><label><input id="pixel" type="checkbox"> Pixel art</label><label><input id="hot" type="checkbox"> Hot GPU</label><button id="cycle" aria-pressed="false">Play conversation</button></footer>
   </main>
+  <script src="../ui/after-hours-art.js"></script>
+  <script src="../ui/after-hours.js"></script>
   <script src="../ui/sprite.js"></script>
   <script>
     const sprite = new NoraSprite(document.querySelector("canvas"));
@@ -71,7 +77,24 @@
       step = 1;
       advance();
     };
-    document.querySelector("input").onchange = event => sprite.setHot(event.target.checked);
+    document.querySelector("#hot").onchange = event => sprite.setHot(event.target.checked);
+    const draft = document.querySelector("#draft");
+    document.querySelector("#pixel").onchange = event => {
+      sprite.usePixel(event.target.checked);
+      draft.hidden = event.target.checked;
+    };
+    draft.oninput = () => {
+      stop();
+      show("idle");
+      sprite.typing(draft.value.length > 0);
+    };
+    draft.onkeydown = event => {
+      if (event.key !== "Enter" || event.isComposing || !draft.value.trim()) return;
+      draft.value = "";
+      sprite.typing(false);
+      sprite.lookAt(.75);
+      cycle.click();
+    };
     show("idle");
   </script>
 </body>

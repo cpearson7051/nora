@@ -24,7 +24,7 @@
   const serverUrl = () => (settings.url || (servedByNora ? location.origin : "")).trim().replace(/\/+$/, "");
 
   // ── State ─────────────────────────────────────────────────────────
-  const sprite = new window.NoraSprite($("sprite"));
+  const sprite = new window.NoraSprite($("sprite"), !!settings.pixel);
   const log = $("log");
   const input = $("input");
   let ws = null;
@@ -255,7 +255,21 @@
     body.textContent = text;
     el.append(who, body);
     el.textEl = body;
-    return add(el);
+    add(el);
+    if (extra !== "history" && extra !== "streaming") followMessage(el);
+    return el;
+  }
+
+  // Read only layout after scrolling. Do not send draft content or typing events.
+  function followMessage(el) {
+    requestAnimationFrame(() => {
+      const bounds = el.getBoundingClientRect();
+      const portrait = sprite.canvas.getBoundingClientRect();
+      const viewport = log.getBoundingClientRect();
+      if (!portrait.height || bounds.bottom < viewport.top || bounds.bottom > viewport.bottom + 1) return;
+      const y = (bounds.bottom - portrait.top) / portrait.height;
+      sprite.lookAt(2 * y - 1);
+    });
   }
 
   function addNote(text, cls) {
@@ -265,8 +279,18 @@
     return add(el);
   }
 
+  const streamSize = new ResizeObserver(entries => {
+    for (const { target } of entries) {
+      if (target === turn.bubble) followMessage(target);
+    }
+  });
+
   function appendToken(text) {
-    if (!turn.bubble) turn.bubble = addMsg("nora", "", "streaming");
+    if (!turn.bubble) {
+      turn.bubble = addMsg("nora", "", "streaming");
+      streamSize.disconnect();
+      streamSize.observe(turn.bubble);
+    }
     const stick = nearBottom();
     turn.bubble.textEl.textContent += text;
     turn.gotToken = true;
@@ -274,9 +298,11 @@
   }
 
   function finishReply(text) {
+    streamSize.disconnect();
     const bubble = turn.bubble || addMsg("nora", "");
     bubble.textEl.textContent = text;
     bubble.classList.remove("streaming");
+    followMessage(bubble);
     turn.lastReply = bubble;
     turn.bubble = null;
     if (document.hidden) attention();
@@ -389,15 +415,16 @@
 
   // Fit the larger portrait even when the header is smaller than one native frame.
   const stage = $("stage");
-  const canvas = $("sprite");
+  sprite.onResize = fitPortrait;
   function fitPortrait() {
     const narrow = window.matchMedia("(max-width: 720px)").matches;
     const style = getComputedStyle(stage);
     const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
     const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-    const w = window.NoraSprite.WIDTH, h = window.NoraSprite.HEIGHT;
+    const canvas = sprite.canvas;
+    const w = canvas.width, h = canvas.height;
     const scale = narrow
-      ? Math.min(0.5, window.innerHeight * 0.2 / h)
+      ? Math.min(112, window.innerHeight * 0.2) / h
       : Math.min((stage.clientWidth - padX) / w, (stage.clientHeight - padY) / h, 3);
     canvas.style.width = Math.round(w * scale) + "px";
     canvas.style.height = Math.round(h * scale) + "px";
@@ -431,6 +458,7 @@
     if (!text || !connected) return;
     if (send({ type: "message", text })) {
       input.value = "";
+      sprite.typing(false);
       autosize();
     }
   });
@@ -440,7 +468,11 @@
       $("composer").requestSubmit();
     }
   });
-  input.addEventListener("input", autosize);
+  input.addEventListener("input", () => {
+    autosize();
+    sprite.typing(input.value.length > 0);
+  });
+  input.addEventListener("blur", () => sprite.typing(false));
 
   // ── Settings dialog ───────────────────────────────────────────────
   const dialog = $("settings");
@@ -448,6 +480,7 @@
     $("set-url").value = settings.url || "";
     $("set-url").placeholder = servedByNora ? location.origin : "http://100.x.y.z:8790";
     $("set-token").value = settings.token || "";
+    $("set-pixel").checked = !!settings.pixel;
     $("set-tools").checked = !!settings.showTools;
     if (!dialog.open) dialog.showModal();
   }
@@ -457,6 +490,8 @@
     const before = serverUrl() + "|" + settings.token;
     settings.url = $("set-url").value.trim();
     settings.token = $("set-token").value.trim();
+    settings.pixel = $("set-pixel").checked;
+    sprite.usePixel(settings.pixel);
     settings.showTools = $("set-tools").checked;
     saveSettings();
     if (serverUrl() + "|" + settings.token !== before || !connected) reconnect();

@@ -99,7 +99,7 @@ Two ways in, same UI (`ui/`):
 
 What the window shows (styled in Night Relay, the Violet Relay theme from `violet-relay-factory/board/src/styles/tokens.css`):
 
-- **Portrait** (left) shows Nora at her desk at night. She looks down to think, glances at you when she needs approval, and speaks in time with streamed text. Her earpiece shows tool activity, approval requests and errors. A blue sweat drop appears at 80°C. The 216×224 poses, eyelids and mouth shapes live in `ui/nora.png`. `ui/sprite.js` animates them and respects reduced motion. Open [the portrait preview](app/portrait.html) locally in a browser to try each state without a server.
+- **Portrait** shows Nora at her desk at night. After Hours uses WebGL 2 to animate the head, shoulders, ponytail and face. Nora notices typing locally, glances toward visible messages and speaks in time with streamed text. Her earpiece and collar lights reflect activity and GPU heat. Choose **Use the pixel-art portrait** in Settings for Night Relay pixel art. This is also the fallback when WebGL 2 is unavailable. Both styles respect reduced motion. Open [the portrait preview](app/portrait.html) in a browser to try each state offline. Type in the preview and press Enter to play a simulated exchange. No messages leave the preview.
 - **Chat** (right): replies stream in; each has how long until the first word (mostly time queued behind the game bots on the shared 9B), total time, brain calls, and which memories went into the prompt. Tool runs are collapsible cards; approval requests have Allow/Deny buttons. `run_command` and `write_file` ask in the window; unanswered requests are denied after `server.approval_timeout_seconds`, and they're denied outright if no window is connected.
 - **Status bar** (bottom): connection, brain up/down, GPU temperature and load, number of long-term memories, settings.
 
@@ -147,7 +147,7 @@ prompts/
 ├── brain.yaml               # Nora's character and tool rules
 └── coding_brain.yaml        # Coding specialist
 experiments/chat_ab/         # Prompt-layout comparison harness and results
-ui/                          # Chat window (HTML/CSS/JS, no build step) and the pixel sprite
+ui/                          # Chat window (HTML/CSS/JS, no build step) and both portrait styles
 app/                         # Tauri 2 desktop shell around ui/
 ops/
 ├── nora/                    # systemd user service for `nora serve`
