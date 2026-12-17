@@ -92,6 +92,7 @@ code { font-family: var(--vrf-font-mono); }
   box-shadow: 0 0 0 1px var(--vrf-ink-0), 0 0 32px -12px var(--vrf-violet-glow);
   transition: box-shadow 400ms;
 }
+.stage canvas.after-hours { image-rendering: auto; }
 .portrait.alive .stage canvas {
   border-color: var(--vrf-violet-line);
   box-shadow: 0 0 0 1px var(--vrf-ink-0), 0 0 40px -8px var(--vrf-violet-glow);

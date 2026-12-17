@@ -205,8 +205,10 @@
   }
 
   class NoraSprite {
-    constructor(canvas) {
-      this.canvas = canvas;
+    constructor(canvas, pixel = false) {
+      this.pixel = this.canvas = canvas;
+      this.born = performance.now();
+      this.typingUntil = this.readUntil = 0;
       canvas.width = W;
       canvas.height = H;
       this.ctx = canvas.getContext("2d", { alpha: false });
@@ -219,8 +221,44 @@
       this.tick = this.tick.bind(this);
       document.addEventListener("visibilitychange", this.tick);
       reduced.addEventListener("change", this.tick);
+      this.usePixel(pixel);
       if (atlas.complete && atlas.naturalWidth) this.tick();
       else atlas.addEventListener("load", this.tick, { once: true });
+    }
+
+    // Use separate canvases because a WebGL canvas cannot switch to a 2D context.
+    usePixel(pixel) {
+      this.preferPixel = pixel;
+      if (!pixel && !this.photo && window.createAfterHours) {
+        this.photo = this.pixel.cloneNode(false);
+        this.photo.classList.add("after-hours");
+        this.photo.width = 720;
+        this.photo.height = 900;
+        const fallback = error => {
+          console.warn("After Hours unavailable, using pixel art", error);
+          this.drawPhoto = null;
+          this.usePixel(true);
+        };
+        window.createAfterHours(this.photo, fallback).then(draw => {
+          this.drawPhoto = draw;
+          this.usePixel(this.preferPixel);
+        }).catch(fallback);
+      }
+      const next = !pixel && this.drawPhoto ? this.photo : this.pixel;
+      if (next === this.canvas) return;
+      this.canvas.replaceWith(next);
+      this.canvas = next;
+      this.onResize?.();
+      this.tick();
+    }
+
+    typing(active) {
+      this.typingUntil = active ? performance.now() + 1600 : 0;
+    }
+
+    lookAt(vertical) {
+      this.messageY = Math.max(-1, Math.min(1, vertical));
+      this.readUntil = performance.now() + 825;
     }
 
     setState(state) {
@@ -255,13 +293,20 @@
 
     tick() {
       clearTimeout(this.timer);
-      if (document.hidden || !atlas.naturalWidth) return;
+      if (document.hidden || (this.canvas === this.pixel && !atlas.naturalWidth)) return;
       const now = performance.now();
       const flashing = now < this.flashUntil && this.state !== "offline";
       const state = flashing ? this.flashFace : this.state;
       const still = reduced.matches;
-      this.render(state, now, still);
-      if (!still) this.timer = setTimeout(this.tick, state === "offline" || state === "sleeping" ? 150 : 50);
+      if (this.canvas === this.photo) {
+        if (now >= this.blink + 250) this.blink = now + 2400 + Math.random() * 3400;
+        this.drawPhoto(this, state, now, still);
+      } else {
+        this.render(state, now, still);
+      }
+      this.canvas.style.filter = state === "offline" ? "grayscale(1) brightness(0.62)"
+        : state === "sleeping" ? "brightness(0.72)" : "";
+      if (!still) this.timer = setTimeout(this.tick, state === "offline" || state === "sleeping" ? 100 : this.canvas === this.photo ? 33 : 50);
       else if (flashing) this.timer = setTimeout(this.tick, this.flashUntil - now + 1);
     }
 
@@ -284,8 +329,6 @@
       headset(ctx, state, t, speaking);
       if (this.hot && state !== "offline") icon(ctx, "heat", 87, 99, "#7fc8f8");
       ctx.restore();
-      this.canvas.style.filter = state === "offline" ? "grayscale(1) brightness(0.62)"
-        : state === "sleeping" ? "brightness(0.72)" : "";
     }
   }
 
